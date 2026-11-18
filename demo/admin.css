@@ -1,0 +1,31 @@
+.admin-extension { margin-top: 14px; }
+.admin-extension .admin-section { padding: 0; }
+.admin-summary {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  cursor: pointer;
+  padding: 15px 13px;
+  list-style: none;
+}
+.admin-summary::-webkit-details-marker { display: none; }
+.admin-summary::before { content: "›"; color: #1469e8; font-size: 22px; line-height: 1; }
+.admin-section[open] > .admin-summary::before { transform: rotate(90deg); }
+.admin-summary-title { flex: 1; font-size: 16px; font-weight: 700; }
+.admin-section-body { padding: 0 13px 15px; }
+.admin-form { padding-top: 2px; }
+.admin-list { display: grid; gap: 9px; }
+.admin-item { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 7px; padding: 10px 0; border-top: 1px solid #e3eaf3; }
+.admin-item-main { min-width: 0; overflow-wrap: anywhere; }
+.admin-item-title { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; }
+.admin-item-main p { margin-top: 4px; }
+.admin-item-actions { display: flex; align-items: center; gap: 4px; }
+.admin-item-actions .btn { padding: 4px 8px; min-height: 35px; font-size: 13px; }
+.admin-item > [role="alert"] { grid-column: 1 / -1; }
+.admin-plan-hint { grid-column: 1 / -1; }
+.admin-application { border-top: 1px solid #e3eaf3; padding-top: 15px; }
+.admin-application > .btn { justify-self: start; }
+.admin-roles { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; padding: 10px; border: 1px solid #e3eaf3; border-radius: 9px; margin: 0; }
+.admin-roles legend { color: #57677e; padding: 0 4px; font-size: 13px; font-weight: 600; }
+.admin-roles .check-field { font-size: 13px; }
+.admin-roles input { width: 17px; height: 17px; flex-shrink: 0; }

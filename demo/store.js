@@ -1,0 +1,448 @@
+(function (root) {
+  'use strict';
+
+  const storageKey = 'teaching-rounds-demo-v1';
+  const dayMilliseconds = 86_400_000;
+  const dateFormat = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit'
+  });
+  const labels = Object.freeze({
+    teaching: '教学查房',
+    'non-teaching': '非教学日查房',
+    bedside: '床头带教',
+    other: '其他教学活动'
+  });
+  const statusInfo = Object.freeze({
+    waiting: { label: '等待查房', color: '#64748b' },
+    due: { label: '待上报', color: '#2563eb' },
+    grace: { label: '待补报', color: '#b45309' },
+    done: { label: '按时完成', color: '#15803d' },
+    late: { label: '补报完成', color: '#b45309' },
+    overdue: { label: '逾期未完成', color: '#b91c1c' }
+  });
+
+  function today(date = new Date()) {
+    const parts = Object.fromEntries(
+      dateFormat.formatToParts(date).map(({ type, value }) => [type, value])
+    );
+    return [parts.year, parts.month, parts.day].join('-');
+  }
+
+  function dateStart(date) {
+    return Date.parse(date + 'T00:00:00+08:00');
+  }
+
+  function validDate(date) {
+    if (typeof date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(date)) return false;
+    const start = dateStart(date);
+    return Number.isFinite(start) && today(start) === date;
+  }
+
+  function addDays(date, days) {
+    return today(dateStart(date) + days * dayMilliseconds);
+  }
+
+  function weekday(date) {
+    return new Date(date + 'T00:00:00Z').getUTCDay();
+  }
+
+  function weekStart(date) {
+    return addDays(date, -((weekday(date) + 6) % 7));
+  }
+
+  function assert(condition, message, status = 400, code = 'VALIDATION_ERROR') {
+    if (!condition) throw Object.assign(new Error(message), { status, code });
+  }
+
+  function asText(value) {
+    return typeof value === 'string' ? value.trim() : '';
+  }
+
+  function nextId(state, prefix) {
+    state.sequence += 1;
+    return prefix + '-' + state.sequence;
+  }
+
+  function taskIdFor(type, deptId, day) {
+    return [type, deptId, day].join(':');
+  }
+
+  function taskTime(task) {
+    const start = dateStart(task.startDate || task.date);
+    const normalEnd = task.type === 'bedside'
+      ? dateStart(addDays(task.week, 7))
+      : dateStart(addDays(task.date, 1));
+    const end = task.type === 'bedside' ? normalEnd : normalEnd + dayMilliseconds;
+    return { start, normalEnd, end };
+  }
+
+  function getTaskStatus(task, state, timestamp) {
+    const record = state.records.find((item) => (
+      (item.taskId === task.id || (
+        task.type === 'bedside' && item.type === 'bedside' && item.deptId === task.deptId
+        && (item.week || weekStart(item.date)) === task.week
+      )) && !item.voidedAt && Date.parse(item.submittedAt) <= timestamp
+    ));
+    if (record) return record.completion;
+
+    const { start, normalEnd, end } = taskTime(task);
+    if (timestamp < start) return 'waiting';
+    if (timestamp >= end) return 'overdue';
+    return timestamp >= normalEnd ? 'grace' : 'due';
+  }
+
+  function belongsToRange(task, from, to) {
+    return task.type === 'bedside'
+      ? task.week <= to && task.endDate >= from
+      : task.date >= from && task.date <= to;
+  }
+
+  function makeTasks(state, from, to) {
+    const taskIds = new Set(state.tasks.map((task) => task.id));
+    for (const rule of state.rules.filter((item) => item.active)) {
+      const isBedside = rule.type === 'bedside';
+      const rangeStart = isBedside ? weekStart(from) : from;
+      const rangeEnd = isBedside ? addDays(weekStart(to), 6) : to;
+      const start = rule.generateFrom && rule.generateFrom > rule.startDate ? rule.generateFrom : rule.startDate;
+      const nextDate = rangeStart > start ? rangeStart : start;
+      const firstDate = addDays(nextDate, (rule.weekday - weekday(nextDate) + 7) % 7);
+      const anchor = dateStart(weekStart(rule.startDate));
+
+      for (let date = firstDate; date <= rangeEnd; date = addDays(date, 7)) {
+        const week = weekStart(date);
+        const weeksSinceAnchor = (dateStart(week) - anchor) / (dayMilliseconds * 7);
+        if (!isBedside && weeksSinceAnchor % 2 !== 0) continue;
+        const id = taskIdFor(rule.type, rule.deptId, isBedside ? week : date);
+        if (taskIds.has(id)) continue;
+
+        taskIds.add(id);
+        state.tasks.push({
+          id,
+          ruleId: rule.id,
+          type: rule.type,
+          deptId: rule.deptId,
+          date,
+          week,
+          startDate: isBedside ? week : date,
+          endDate: isBedside ? addDays(week, 6) : date
+        });
+      }
+    }
+    state.tasks.sort((left, right) => left.date.localeCompare(right.date) || left.id.localeCompare(right.id));
+  }
+
+  function seed(date) {
+    const departments = [
+      { id: 'medicine', name: '内科' },
+      { id: 'surgery', name: '外科' },
+      { id: 'pediatrics', name: '儿科' }
+    ];
+    const users = [
+      { id: 'staff-medicine', name: '李老师', deptId: 'medicine', role: 'staff' },
+      { id: 'admin', name: '教务管理员', deptId: 'medicine', role: 'admin' },
+      { id: 'staff-surgery', name: '周老师', deptId: 'surgery', role: 'staff' },
+      { id: 'staff-pediatrics', name: '赵老师', deptId: 'pediatrics', role: 'staff' }
+    ];
+    const teachers = [
+      { id: 'teacher-medicine-1', name: '张老师', deptId: 'medicine' },
+      { id: 'teacher-medicine-2', name: '王老师', deptId: 'medicine' },
+      { id: 'teacher-surgery', name: '周老师', deptId: 'surgery' },
+      { id: 'teacher-pediatrics', name: '赵老师', deptId: 'pediatrics' }
+    ];
+    const activityTypes = ['小讲座', '病例讨论', '教学查房示范', '临床技能操作培训'].map((name, index) => ({
+      id: 'activity-default-' + (index + 1), name
+    }));
+    const rules = [
+      {
+        id: 'rule-teaching',
+        type: 'teaching',
+        deptId: 'medicine',
+        weekday: weekday(date),
+        startDate: addDays(date, -14),
+        active: true
+      },
+      {
+        id: 'rule-bedside',
+        type: 'bedside',
+        deptId: 'medicine',
+        weekday: weekday(date),
+        startDate: weekStart(date),
+        active: true
+      },
+      {
+        id: 'rule-surgery',
+        type: 'teaching',
+        deptId: 'surgery',
+        weekday: weekday(addDays(date, -3)),
+        startDate: addDays(date, -17),
+        active: true
+      }
+    ];
+    const state = { sequence: 0, departments, users, teachers, activityTypes, rules, tasks: [], records: [] };
+    makeTasks(state, addDays(date, -35), addDays(date, 56));
+    return state;
+  }
+
+  function validateAttachments(input) {
+    const attachments = input || [];
+    assert(Array.isArray(attachments), '附件列表格式不正确。');
+    return attachments.map((attachment, index) => {
+      assert(attachment && typeof attachment === 'object', '附件信息格式不正确。');
+      const name = asText(attachment.name);
+      const type = asText(attachment.type);
+      const category = type.toLowerCase().split('/')[0];
+      const size = Number(attachment.size);
+      assert(name && ['image', 'video', 'audio'].includes(category), '请选择图片、视频或音频文件。');
+      const limit = category === 'image' ? 10 : 50;
+      assert(Number.isFinite(size) && size > 0, '附件「' + name + '」为空或无法读取。');
+      assert(size <= limit * 1024 * 1024, '附件「' + name + '」超过 ' + limit + ' MB。');
+      const metadata = { id: asText(attachment.id) || 'attachment-' + (index + 1), name, type, size };
+      if (category === 'video') {
+        const duration = Number(attachment.duration ?? attachment.durationSeconds);
+        assert(Number.isFinite(duration) && duration > 0, '无法读取视频「' + name + '」的时长。');
+        assert(duration <= 15, '视频「' + name + '」最长可上传 15 秒。');
+        metadata.duration = duration;
+      }
+      if (typeof attachment.url === 'string') metadata.url = attachment.url;
+      if (typeof attachment.dataUrl === 'string') metadata.dataUrl = attachment.dataUrl;
+      return metadata;
+    });
+  }
+
+  function create(storage, clock = () => new Date()) {
+    function timestamp() {
+      const value = new Date(clock()).getTime();
+      assert(Number.isFinite(value), '当前时间无效。');
+      return value;
+    }
+
+    function write(state) {
+      try {
+        storage.setItem(storageKey, JSON.stringify(state));
+      } catch (error) {
+        throw new Error('无法保存到本地浏览器。请检查存储空间后重试。', { cause: error });
+      }
+    }
+
+    function read() {
+      let raw;
+      try {
+        raw = storage.getItem(storageKey);
+      } catch (error) {
+        throw new Error('当前浏览器无法读取本地存储。', { cause: error });
+      }
+      if (raw === null || raw === undefined) {
+        const state = seed(today(timestamp()));
+        write(state);
+        return state;
+      }
+      try {
+        return JSON.parse(raw);
+      } catch (error) {
+        throw new Error('本地演示数据无法读取。', { cause: error });
+      }
+    }
+
+    function ensureTasks(from, to) {
+      assert(validDate(from) && validDate(to) && from <= to, '请选择有效的查询日期范围。');
+      const state = read();
+      const count = state.tasks.length;
+      makeTasks(state, from, to);
+      if (state.tasks.length !== count) write(state);
+      return state.tasks.filter((task) => belongsToRange(task, from, to));
+    }
+
+    function removeUpcomingTasks(state, ruleId, date) {
+      const reportedIds = new Set(state.records.map((record) => record.taskId));
+      state.tasks = state.tasks.filter((task) => (
+        task.ruleId !== ruleId || task.startDate <= date || reportedIds.has(task.id)
+      ));
+    }
+
+    function saveRule(input) {
+      const state = read();
+      const date = today(timestamp());
+      const existing = input.id && state.rules.find((rule) => rule.id === input.id);
+      assert(!input.id || existing, '找不到这条排班规则。', 404, 'RULE_NOT_FOUND');
+      assert(input.type === 'teaching' || input.type === 'bedside', '此业务类型无需排班。');
+      assert(state.departments.some(({ id }) => id === input.deptId), '请选择有效科室。');
+      assert(String(input.weekday).match(/^[0-6]$/), '请选择有效的星期。');
+      assert(validDate(input.startDate), '请选择有效的生效日期。');
+      const dayOfWeek = Number(input.weekday);
+      const anchor = dateStart(weekStart(input.startDate));
+      const duplicate = state.rules.some((rule) => (
+        rule.active && rule.id !== input.id && rule.type === input.type && rule.deptId === input.deptId &&
+        (input.type === 'bedside' || (
+          rule.weekday === dayOfWeek && (dateStart(weekStart(rule.startDate)) - anchor) % (dayMilliseconds * 14) === 0
+        ))
+      ));
+      assert(!duplicate, '该科室已有相同周期的有效排班。', 409, 'RULE_CONFLICT');
+      const rule = {
+        id: existing ? existing.id : nextId(state, 'rule'),
+        type: input.type,
+        deptId: input.deptId,
+        weekday: dayOfWeek,
+        startDate: input.startDate,
+        active: true
+      };
+      if (existing) {
+        rule.generateFrom = input.type === 'bedside' ? addDays(weekStart(date), 7) : addDays(date, 1);
+        removeUpcomingTasks(state, existing.id, date);
+        state.rules[state.rules.indexOf(existing)] = rule;
+      } else {
+        state.rules.push(rule);
+      }
+      makeTasks(state, existing ? addDays(date, 1) : date, addDays(date, 56));
+      write(state);
+      return rule;
+    }
+
+    function disableRule(id) {
+      const state = read();
+      const rule = state.rules.find((item) => item.id === id);
+      assert(rule, '找不到这条排班规则。', 404, 'RULE_NOT_FOUND');
+      if (rule.active) {
+        rule.active = false;
+        removeUpcomingTasks(state, id, today(timestamp()));
+        write(state);
+      }
+      return rule;
+    }
+
+    function recordTask(state, input, now, activityDate, options) {
+      if (input.taskId) {
+        const task = state.tasks.find((item) => item.id === input.taskId);
+        assert(task && task.deptId === input.deptId && task.type === input.type, '任务与业务类型或科室不匹配。');
+        const status = getTaskStatus(task, state, now);
+        assert(status !== 'done' && status !== 'late', '这项任务已经上报。', 409, 'TASK_ALREADY_REPORTED');
+        assert(status !== 'waiting', '该任务尚未开始。', 409, 'TASK_NOT_STARTED');
+        const authorizedLate = task.type === 'teaching' && options.allowLate === true
+          && typeof options.lateExpiresAt === 'string' && now < Date.parse(options.lateExpiresAt);
+        assert(status !== 'overdue' || authorizedLate, '上报期限已结束。', 409, 'TASK_EXPIRED');
+        if (task.type === 'teaching') {
+          assert(activityDate === task.date, '教学查房发生日期须与计划日期一致。');
+        } else {
+          assert(weekStart(activityDate) === task.week, '带教日期须在此任务所属周内。');
+        }
+        return task;
+      }
+      assert(input.type !== 'teaching', '教学查房须从查房任务进入上报。');
+      if (input.type === 'bedside') {
+        const week = weekStart(activityDate);
+        assert(week === weekStart(today(now)), '床头带教只能补充本周的活动记录。');
+        const task = state.tasks.find((item) => (
+          item.type === 'bedside' && item.deptId === input.deptId && item.week === week
+        ));
+        assert(task && getTaskStatus(task, state, now) === 'done', '请先完成本周的床头带教任务。', 409, 'WEEKLY_TASK_REQUIRED');
+      }
+      return null;
+    }
+
+    function submit(input, options = {}) {
+      const state = read();
+      const now = timestamp();
+      const actor = state.users.find((user) => user.id === input.userId);
+      assert(actor, '请选择有效的上报人。');
+      assert(Object.hasOwn(labels, input.type), '请选择有效的业务类型。');
+      assert(state.departments.some(({ id }) => id === input.deptId), '请选择有效科室。');
+      assert(actor.role === 'admin' || actor.deptId === input.deptId, '当前上报人无权提交此科室记录。', 403, 'FORBIDDEN');
+      const requestId = asText(input.requestId);
+      if (requestId) {
+        const previous = state.records.find((record) => record.requestId === requestId && record.userId === actor.id);
+        if (previous) {
+          assert(
+            previous.type === input.type && previous.deptId === input.deptId && previous.taskId === (input.taskId || null),
+            '这次上报请求编号已使用，请重新打开表单。', 409, 'REQUEST_ID_CONFLICT'
+          );
+          return previous;
+        }
+      }
+
+      const activityDate = input.date;
+      assert(validDate(activityDate) && activityDate <= today(now), '请选择有效的活动日期，日期不能晚于今天。');
+      const task = recordTask(state, input, now, activityDate, options);
+      const teacher = state.teachers.find((item) => item.id === input.teacherId && item.deptId === input.deptId);
+      assert(teacher, '请选择本科室的带教教师。');
+      const topic = asText(input.topic);
+      assert(topic, '请填写主题。');
+      const participants = Array.isArray(input.participants)
+        ? input.participants.map(asText).filter(Boolean).join('、')
+        : asText(input.participants);
+      if (input.type === 'other') {
+        assert(state.activityTypes.some(({ id }) => id === input.activityTypeId), '请选择活动类型。');
+        assert(participants, '请填写参与人员。');
+      }
+      const attachments = validateAttachments(input.attachments);
+      const completion = task && now >= taskTime(task).normalEnd ? 'late' : 'done';
+      const record = {
+        id: nextId(state, 'record'),
+        type: input.type,
+        deptId: input.deptId,
+        taskId: task ? task.id : null,
+        date: activityDate,
+        week: weekStart(activityDate),
+        teacherId: teacher.id,
+        userId: actor.id,
+        topic,
+        activityTypeId: input.type === 'other' ? input.activityTypeId : null,
+        participants,
+        notes: asText(input.notes),
+        attachments,
+        memo: null,
+        submittedAt: new Date(now).toISOString(),
+        completion
+      };
+      if (requestId) record.requestId = requestId;
+      state.records.push(record);
+      write(state);
+      return record;
+    }
+
+    function updateMemo(recordId, memo) {
+      const state = read();
+      const record = state.records.find((item) => item.id === recordId);
+      assert(record, '找不到这条上报记录。', 404, 'RECORD_NOT_FOUND');
+      assert(memo && typeof memo === 'object' && !Array.isArray(memo), '纪要格式不正确。');
+      record.memo = { ...record.memo, ...memo };
+      write(state);
+      return record;
+    }
+
+    function saveActivityType(name) {
+      const state = read();
+      const trimmedName = asText(name);
+      assert(trimmedName, '请填写活动类型名称。');
+      assert(!state.activityTypes.some((item) => item.name === trimmedName), '该活动类型已存在。', 409, 'ACTIVITY_TYPE_EXISTS');
+      const type = { id: nextId(state, 'activity'), name: trimmedName };
+      state.activityTypes.push(type);
+      write(state);
+      return type;
+    }
+
+    function status(task, state, date) {
+      let now;
+      if (date === undefined) now = timestamp();
+      else if (validDate(date)) now = dateStart(date);
+      else if (date instanceof Date || (typeof date === 'string' && /T.*(?:Z|[+-]\d{2}:\d{2})$/i.test(date))) {
+        now = new Date(date).getTime();
+      }
+      assert(Number.isFinite(now), '状态查询时间无效。');
+      return getTaskStatus(task, state, now);
+    }
+
+    return { read, ensureTasks, saveRule, disableRule, submit, updateMemo, saveActivityType, status };
+  }
+
+  const api = {
+    create,
+    today,
+    addDays,
+    weekStart,
+    labels,
+    types: Object.freeze(Object.keys(labels)),
+    statusInfo,
+    validateAttachments
+  };
+  root.RoundStore = api;
+  if (typeof module === 'object' && module.exports) module.exports = api;
+})(globalThis);

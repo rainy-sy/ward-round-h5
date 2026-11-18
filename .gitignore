@@ -1,0 +1,4 @@
+/.ward-round-data/
+/node_modules/
+/.env
+/output/

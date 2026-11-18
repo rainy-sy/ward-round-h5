@@ -1,0 +1,212 @@
+const assert = require('node:assert/strict');
+const { mkdtemp, realpath, rm } = require('node:fs/promises');
+const path = require('node:path');
+const os = require('node:os');
+const http = require('node:http');
+const test = require('node:test');
+const { startServer, networkConfiguration } = require('../server');
+
+const passwords = {
+  admin: 'server-test-admin',
+  'staff-medicine': 'server-test-medicine',
+  'staff-pediatrics': 'server-test-pediatrics',
+  'staff-surgery': 'server-test-surgery'
+};
+const close = server => new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+
+function rawRequest(address, options) {
+  return new Promise((resolve, reject) => {
+    const request = http.request(address, options, incoming => {
+      const chunks = [];
+      incoming.on('data', chunk => chunks.push(chunk));
+      incoming.once('error', reject);
+      incoming.once('end', () => {
+        const headers = new Headers();
+        for (const [name, value] of Object.entries(incoming.headers)) {
+          for (const entry of Array.isArray(value) ? value : [value]) {
+            if (entry !== undefined) headers.append(name, entry);
+          }
+        }
+        resolve(new Response(incoming.statusCode === 204 ? null : Buffer.concat(chunks), {
+          status: incoming.statusCode, headers
+        }));
+      });
+    });
+    request.once('error', reject);
+    request.setTimeout(10000, () => request.destroy(new Error('接口测试超时。')));
+    request.end(options.body);
+  });
+}
+
+function client(server, fixedHeaders = {}) {
+  const root = 'http://127.0.0.1:' + server.address().port;
+  let cookie;
+  async function request(method, endpoint, body, headers = {}) {
+    const options = {
+      method,
+      headers: {
+        ...fixedHeaders,
+        ...(cookie ? { Cookie: cookie } : {}),
+        ...(body ? { 'Content-Type': 'application/json' } : {}),
+        ...headers
+      },
+      body: body ? JSON.stringify(body) : undefined,
+      signal: AbortSignal.timeout(10000)
+    };
+    const response = fixedHeaders.Host ? await rawRequest(root + endpoint, options) : await fetch(root + endpoint, options);
+    if (response.headers.get('set-cookie')) cookie = response.headers.get('set-cookie').split(';')[0];
+    return response;
+  }
+  async function login(username, password = passwords[username]) {
+    const response = await request('POST', '/api/session', { username, password });
+    assert.equal(response.status, 200, await response.clone().text());
+    return response;
+  }
+  return { request, login };
+}
+
+async function setup(t, options = {}) {
+  const tempRoot = await realpath(os.tmpdir());
+  const directory = await mkdtemp(path.join(tempRoot, 'ward-server-test-'));
+  const server = await startServer({
+    port: 0, dataDirectory: directory, passwords,
+    clock: () => new Date('2026-11-18T12:00:00+08:00'),
+    ...options
+  });
+  t.after(async () => {
+    if (server.listening) await close(server);
+    const resolved = await realpath(directory);
+    if (path.dirname(resolved) === tempRoot && path.basename(resolved).startsWith('ward-server-test-')) {
+      await rm(resolved, { recursive: true, force: true });
+    }
+  });
+  return { server, directory };
+}
+
+test('手机入口配置保留可信 Host、Origin 和 HTTPS 会话属性', async t => {
+  assert.throws(() => networkConfiguration({ host: '0.0.0.0' }), /PUBLIC_ORIGIN/);
+  assert.throws(() => networkConfiguration({ host: '127.0.0.1', publicOrigin: 'https://ward.test/path' }), /完整/);
+  assert.throws(() => networkConfiguration({ host: '0.0.0.0', publicOrigin: 'https://ward.test' }), /证书/);
+  const { server } = await setup(t, { publicOrigin: 'https://ward.test' });
+  const app = client(server, { Host: 'ward.test', Origin: 'https://ward.test' });
+  const loggedIn = await app.login('admin');
+  assert.match(loggedIn.headers.get('set-cookie'), /; Secure/);
+  assert.equal((await app.request('POST', '/api/activity-types', { name: '测试查房' })).status, 201);
+  assert.equal((await app.request('POST', '/api/activity-types', { name: '错误域' }, { Origin: 'https://untrusted.test' })).status, 403);
+  assert.equal((await app.request('GET', '/', null, { Host: 'wrong.test' })).status, 403);
+});
+
+test('局域网模式按持久化密码准入，初始化默认密码仍被拒绝', async t => {
+  const { directory } = await setup(t);
+  const restarted = await startServer({
+    port: 0, dataDirectory: directory,
+    host: '0.0.0.0', publicOrigin: 'http://ward.test',
+    passwords: { admin: 'local-admin-2026' }
+  });
+  await close(restarted);
+  await assert.rejects(startServer({
+    port: 0, dataDirectory: path.join(directory, 'fresh-defaults'),
+    host: '0.0.0.0', publicOrigin: 'http://ward.test',
+    passwords: { admin: 'local-admin-2026' }
+  }), /默认密码/);
+});
+
+test('新建具名账号、修订撤销及审计可通过接口验收', async t => {
+  const { server } = await setup(t);
+  const admin = client(server);
+  const person = client(server);
+  const stranger = client(server);
+  await admin.login('admin');
+  const added = await admin.request('POST', '/api/users', {
+    username: 'li.pediatrics', name: '儿科李老师', deptId: 'pediatrics', role: 'staff', password: 'new-person-password'
+  });
+  assert.equal(added.status, 200);
+  const user = await added.json();
+  assert.equal(user.id, 'li.pediatrics');
+  assert.equal(user.password, undefined);
+  await person.login(user.id, 'new-person-password');
+  await stranger.login('staff-surgery');
+  const reportResponse = await person.request('POST', '/api/records', {
+    type: 'non-teaching', date: '2026-11-18', teacherId: 'teacher-pediatrics',
+    topic: '原始记录', requestId: 'record-edit-test'
+  });
+  assert.equal(reportResponse.status, 200);
+  const record = await reportResponse.json();
+  const changed = await person.request('PATCH', '/api/records/' + record.id, {
+    topic: '订正后的主题', teacherId: 'teacher-pediatrics', reason: '订正主题'
+  });
+  assert.equal(changed.status, 200);
+  const revision = await changed.json();
+  assert.equal(revision.submittedAt, record.submittedAt);
+  assert.equal(revision.revisions[0].previous.topic, '原始记录');
+  assert.equal((await stranger.request('PATCH', '/api/records/' + record.id, { topic: '越权', reason: '越权' })).status, 403);
+  assert.equal((await admin.request('POST', '/api/records/' + record.id + '/void', { reason: '重复活动撤销' })).status, 200);
+  const list = await (await admin.request('GET', '/api/records?from=2026-11-18&to=2026-11-18')).json();
+  assert.equal(list.total, 0);
+  const historical = await (await admin.request('GET', '/api/records/' + record.id)).json();
+  assert.ok(historical.voidedAt);
+  const audit = await (await admin.request('GET', '/api/audit')).json();
+  assert.ok(audit.auditLogs.some(entry => entry.action === 'record.update' && entry.reason === '订正主题'));
+  assert.equal((await person.request('GET', '/api/audit')).status, 403);
+  const revoked = await admin.request('POST', '/api/users', { ...user, active: false });
+  assert.equal(revoked.status, 200);
+  assert.equal((await person.request('GET', '/api/state')).status, 401);
+});
+
+test('范围快照、分页和深链使用同一权限范围', async t => {
+  const { server } = await setup(t);
+  const admin = client(server);
+  const staff = client(server);
+  const other = client(server);
+  await admin.login('admin');
+  await staff.login('staff-pediatrics');
+  await other.login('staff-surgery');
+  const rule = await admin.request('POST', '/api/rules', {
+    type: 'teaching', deptId: 'pediatrics', weekday: 3, startDate: '2026-11-18'
+  });
+  assert.equal(rule.status, 200);
+  const items = [];
+  for (const [date, topic] of [['2026-11-17', '昨日记录'], ['2026-11-18', '今日记录']]) {
+    const result = await staff.request('POST', '/api/records', {
+      type: 'non-teaching', date, teacherId: 'teacher-pediatrics', topic, requestId: 'page-' + date
+    });
+    assert.equal(result.status, 200);
+    items.push(await result.json());
+  }
+  const narrow = await (await staff.request('GET', '/api/state?from=2026-11-18&to=2026-11-18&scoped=1')).json();
+  assert.ok(narrow.tasks.every(task => task.startDate <= '2026-11-18' && task.endDate >= '2026-11-18'));
+  assert.ok(narrow.records.every(record => record.date === '2026-11-18'));
+  const explicit = await (await staff.request('GET', '/api/state?from=2026-11-18&to=2026-11-18&scoped=1&recordId=' + items[0].id)).json();
+  assert.ok(explicit.records.some(record => record.id === items[0].id));
+  const page = await (await staff.request('GET', '/api/records?page=2&pageSize=1')).json();
+  assert.equal(page.total, 2);
+  assert.equal(page.records.length, 1);
+  assert.equal((await other.request('GET', '/api/records/' + items[0].id)).status, 404);
+  assert.equal((await staff.request('GET', '/api/records?pageSize=500')).status, 400);
+  assert.equal((await staff.request('GET', '/api/state?from=2026-99-99&to=2026-11-18&scoped=1')).status, 400);
+});
+
+test('持续错误登录得到限流提示', async t => {
+  const { server } = await setup(t);
+  const account = client(server);
+  for (let index = 0; index < 15; index++) {
+    assert.equal((await account.request('POST', '/api/session', { username: 'admin', password: 'wrong' })).status, 401);
+  }
+  const limited = await account.request('POST', '/api/session', { username: 'admin', password: 'wrong' });
+  assert.equal(limited.status, 429);
+});
+
+test('手机专用入口仅接受允许的非默认账号', async t => {
+  const { server } = await setup(t, {
+    publicOrigin: 'https://ward.test',
+    passwords: { admin: 'local-admin-2026', 'staff-pediatrics': passwords['staff-pediatrics'] },
+    allowedUsers: ['staff-pediatrics']
+  });
+  const phone = client(server, { Host: 'ward.test', Origin: 'https://ward.test' });
+  const rejected = await phone.request('POST', '/api/session', { username: 'admin', password: 'local-admin-2026' });
+  assert.equal(rejected.status, 401);
+  await phone.login('staff-pediatrics');
+  const state = await (await phone.request('GET', '/api/state')).json();
+  assert.ok(state.departments.every(department => department.id === 'pediatrics'));
+  assert.equal((await phone.request('POST', '/api/activity-types', { name: '越权配置' })).status, 403);
+});

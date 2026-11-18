@@ -1,0 +1,362 @@
+(function (global) {
+  'use strict';
+
+  const applicationNames = {
+    teaching: '教学查房',
+    'non-teaching': '非教学日查房',
+    bedside: '床头带教',
+    other: '其他教学活动'
+  };
+  const roles = [
+    { id: 'admin', name: '教务管理员' },
+    { id: 'staff', name: '科室人员' }
+  ];
+
+  function element(tag, className, text) {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text !== undefined) node.textContent = String(text);
+    return node;
+  }
+
+  function button(text, style = 'secondary') {
+    const control = element('button', 'btn ' + style, text);
+    control.type = 'button';
+    return control;
+  }
+
+  function field(label, control) {
+    const wrapper = element('label', 'field');
+    wrapper.append(element('span', '', label), control);
+    return wrapper;
+  }
+
+  function input(name, type = 'text', required = true) {
+    const control = element('input');
+    control.name = name;
+    control.type = type;
+    control.required = required;
+    if (type === 'text') control.maxLength = 80;
+    return control;
+  }
+
+  function select(name, options, value = '', placeholder) {
+    const control = element('select');
+    control.name = name;
+    if (placeholder) control.add(new Option(placeholder, ''));
+    for (const option of options) control.add(new Option(option.name, option.id));
+    control.value = value;
+    control.required = true;
+    return control;
+  }
+
+  function enabledSelect() {
+    return select('active', [
+      { id: 'true', name: '已启用' },
+      { id: 'false', name: '已停用' }
+    ], 'true');
+  }
+
+  function availableOptions(items, selectedId) {
+    return items.filter(item => item.active !== false || item.id === selectedId).map(item => ({
+      id: item.id,
+      name: item.name + (item.active === false ? '（已停用）' : '')
+    }));
+  }
+
+  function setOptions(control, items, selectedId, placeholder) {
+    control.replaceChildren(new Option(placeholder, ''));
+    for (const item of availableOptions(items, selectedId)) control.add(new Option(item.name, item.id));
+    control.value = selectedId || '';
+  }
+
+  function displayName(items, id) {
+    return items.find(item => item.id === id)?.name || '未找到对应资料';
+  }
+
+  function dateRange(state) {
+    const now = state.asOf ? new Date(state.asOf) : new Date();
+    const parts = Object.fromEntries(new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit'
+    }).formatToParts(now).map(part => [part.type, part.value]));
+    const end = new Date(Date.UTC(Number(parts.year), Number(parts.month), 0)).getUTCDate();
+    return { from: parts.year + '-' + parts.month + '-01', to: parts.year + '-' + parts.month + '-' + end };
+  }
+
+  function render(host, params, app) {
+    let disposed = false;
+    let writing = false;
+    const root = element('div', 'admin-extension stack');
+    host.replaceChildren(root);
+
+    if (app.actor()?.role !== 'admin') {
+      root.append(element('p', 'empty', '管理配置需要教务管理员权限。'));
+      return () => { disposed = true; };
+    }
+    if (!app.remote) {
+      const note = element('section', 'card stack');
+      note.append(element('h2', '', '业务资料与应用配置'));
+      note.append(element('p', 'muted', '连接服务端后，可维护科室、教师、活动类型、活动计划及应用权限。'));
+      root.append(note);
+      return () => { disposed = true; };
+    }
+
+    const state = app.state();
+    const departments = state.departments || [];
+    const teachers = state.teachers || [];
+    const activityTypes = state.activityTypes || [];
+    const plans = state.activityPlans || [];
+
+    function alive() {
+      return !disposed && app.isCurrent();
+    }
+
+    async function save(operation, message, error) {
+      if (writing || !alive()) return;
+      writing = true;
+      error.hidden = true;
+      const controls = Array.from(root.querySelectorAll('button,input,select'));
+      const disabled = controls.map(control => control.disabled);
+      controls.forEach(control => { control.disabled = true; });
+      root.setAttribute('aria-busy', 'true');
+      try {
+        await operation();
+        if (!alive()) return;
+        app.toast(message);
+        app.go('settings');
+      } catch (cause) {
+        if (!alive() || app.handleError(cause)) return;
+        error.textContent = cause.message || '保存失败，请重试。';
+        error.hidden = false;
+      } finally {
+        writing = false;
+        controls.forEach((control, index) => { control.disabled = disabled[index]; });
+        root.removeAttribute('aria-busy');
+      }
+    }
+
+    function section(title, count, key) {
+      const details = element('details', 'card admin-section');
+      details.open = params?.adminSection === key;
+      const summary = element('summary', 'admin-summary');
+      summary.append(element('span', 'admin-summary-title', title));
+      summary.append(element('span', 'pill gray', count));
+      const body = element('div', 'admin-section-body stack');
+      details.append(summary, body);
+      root.append(details);
+      return { details, body };
+    }
+
+    function errorMessage() {
+      const error = element('p', 'flow-error');
+      error.hidden = true;
+      error.setAttribute('role', 'alert');
+      return error;
+    }
+
+    function emptyList(list, text) {
+      if (!list.childElementCount) list.append(element('p', 'empty', text));
+    }
+
+    function editorSection(title, items, key, setup, method) {
+      const part = section(title, items.length + ' 项', key);
+      const form = element('form', 'stack admin-form');
+      const heading = element('h3', '', '新增');
+      const fields = element('div', 'field-grid');
+      const error = errorMessage();
+      const submit = button('保存', 'primary');
+      submit.type = 'submit';
+      const cancel = button('取消编辑', 'quiet');
+      cancel.hidden = true;
+      const actions = element('div', 'form-actions');
+      actions.append(submit, cancel);
+      const controls = setup(fields);
+      const active = enabledSelect();
+      fields.append(field('状态', active));
+      form.append(heading, fields, error, actions);
+      const list = element('div', 'admin-list');
+      part.body.append(form, list);
+      let editing;
+
+      function reset() {
+        editing = undefined;
+        heading.textContent = '新增';
+        cancel.hidden = true;
+        error.hidden = true;
+        active.value = 'true';
+        controls.fill();
+      }
+
+      function edit(item) {
+        editing = item;
+        heading.textContent = '编辑' + title.replace('管理', '');
+        cancel.hidden = false;
+        error.hidden = true;
+        active.value = item.active === false ? 'false' : 'true';
+        controls.fill(item);
+        part.details.open = true;
+        form.querySelector('input,select')?.focus({ preventScroll: true });
+        form.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+      }
+
+      cancel.onclick = reset;
+      form.onsubmit = event => {
+        event.preventDefault();
+        if (!form.reportValidity()) return;
+        const data = controls.value();
+        save(() => method({ ...data, ...(editing ? { id: editing.id } : {}), active: active.value === 'true' }),
+          title.replace('管理', '') + '已保存', error);
+      };
+
+      for (const item of items) {
+        const row = element('div', 'admin-item');
+        const main = element('div', 'admin-item-main');
+        const label = element('div', 'admin-item-title');
+        label.append(element('strong', '', controls.title(item)));
+        label.append(element('span', 'pill ' + (item.active === false ? 'gray' : 'green'), item.active === false ? '已停用' : '已启用'));
+        main.append(label);
+        const description = controls.description?.(item);
+        if (description) main.append(element('p', 'muted', description));
+        const rowActions = element('div', 'admin-item-actions');
+        const editButton = button('编辑', 'quiet');
+        editButton.onclick = () => edit(item);
+        rowActions.append(editButton);
+        const rowError = errorMessage();
+        if (item.active !== false) {
+          const disable = button('停用', 'danger');
+          disable.onclick = () => {
+            if (writing || !global.confirm('停用“' + controls.title(item) + '”？历史资料会保留。')) return;
+            save(() => method({ ...controls.existing(item), id: item.id, active: false }), '已停用', rowError);
+          };
+          rowActions.append(disable);
+        }
+        row.append(main, rowActions, rowError);
+        list.append(row);
+      }
+      emptyList(list, '暂无' + title.replace('管理', '') + '。');
+      reset();
+    }
+
+    editorSection('科室管理', departments, 'departments', fields => {
+      const name = input('name');
+      fields.append(field('科室名称', name));
+      return {
+        fill: item => { name.value = item?.name || ''; },
+        value: () => ({ name: name.value.trim() }),
+        existing: item => ({ name: item.name }),
+        title: item => item.name
+      };
+    }, value => app.store.saveDepartment(value));
+
+    editorSection('教师管理', teachers, 'teachers', fields => {
+      const name = input('name');
+      const department = select('deptId', availableOptions(departments), '', '请选择科室');
+      fields.append(field('教师姓名', name), field('所属科室', department));
+      return {
+        fill(item) {
+          name.value = item?.name || '';
+          setOptions(department, departments, item?.deptId, '请选择科室');
+        },
+        value: () => ({ name: name.value.trim(), deptId: department.value }),
+        existing: item => ({ name: item.name, deptId: item.deptId }),
+        title: item => item.name,
+        description: item => displayName(departments, item.deptId)
+      };
+    }, value => app.store.saveTeacher(value));
+
+    editorSection('活动类型管理', activityTypes, 'activityTypes', fields => {
+      const name = input('name');
+      fields.append(field('活动类型名称', name));
+      return {
+        fill: item => { name.value = item?.name || ''; },
+        value: () => ({ name: name.value.trim() }),
+        existing: item => ({ name: item.name }),
+        title: item => item.name
+      };
+    }, value => app.store.saveActivityType(value));
+
+    editorSection('活动计划管理', plans, 'activityPlans', fields => {
+      const department = select('deptId', availableOptions(departments), '', '请选择科室');
+      const type = select('activityTypeId', availableOptions(activityTypes), '', '请选择活动类型');
+      const from = input('from', 'date');
+      const to = input('to', 'date');
+      const target = input('target', 'number');
+      target.min = '0';
+      target.max = '100000';
+      target.step = '1';
+      fields.append(field('科室', department), field('活动类型', type), field('开始日期', from),
+        field('结束日期', to), field('目标次数', target));
+      const hint = element('p', 'muted admin-plan-hint', '目标填0表示本期无要求。计划包含开始和结束当天。');
+      fields.append(hint);
+      from.onchange = () => { to.min = from.value; };
+      return {
+        fill(item) {
+          const range = dateRange(state);
+          setOptions(department, departments, item?.deptId, '请选择科室');
+          setOptions(type, activityTypes, item?.activityTypeId, '请选择活动类型');
+          from.value = item?.from || range.from;
+          to.value = item?.to || range.to;
+          to.min = from.value;
+          target.value = item?.target ?? '';
+        },
+        value: () => ({ deptId: department.value, activityTypeId: type.value, from: from.value, to: to.value, target: Number(target.value) }),
+        existing: item => ({ deptId: item.deptId, activityTypeId: item.activityTypeId, from: item.from, to: item.to, target: item.target }),
+        title: item => displayName(departments, item.deptId) + ' · ' + displayName(activityTypes, item.activityTypeId),
+        description: item => item.from + ' 至 ' + item.to + ' · ' + (Number(item.target) === 0 ? '本期无要求' : '目标 ' + item.target + ' 次')
+      };
+    }, value => app.store.saveActivityPlan(value));
+
+    const applicationSection = section('应用配置', '4 个应用', 'applications');
+    for (const [id, defaultName] of Object.entries(applicationNames)) {
+      const application = (state.applications || []).find(item => item.id === id)
+        || { id, name: defaultName, enabled: true, allowedRoles: ['admin', 'staff'] };
+      const form = element('form', 'stack admin-application');
+      const name = input('name');
+      name.value = application.name || defaultName;
+      const enabled = select('enabled', [
+        { id: 'true', name: '已开启' }, { id: 'false', name: '已关闭' }
+      ], application.enabled === false ? 'false' : 'true');
+      const fields = element('div', 'field-grid');
+      fields.append(field('显示名称', name), field('应用状态', enabled));
+      const roleGroup = element('fieldset', 'admin-roles');
+      roleGroup.append(element('legend', '', '允许使用的角色'));
+      const allowed = Array.isArray(application.allowedRoles) ? application.allowedRoles : ['admin', 'staff'];
+      const roleControls = roles.map(role => {
+        const control = input('allowedRoles', 'checkbox', false);
+        control.value = role.id;
+        control.checked = allowed.includes(role.id);
+        const wrapper = element('label', 'check-field');
+        wrapper.append(control, document.createTextNode(role.name));
+        roleGroup.append(wrapper);
+        return control;
+      });
+      const hint = element('p', 'muted');
+      function updateHint() {
+        hint.textContent = enabled.value === 'false'
+          ? '保存后科室人员不能进入此应用；教务保留全院管理权限。'
+          : '科室人员按角色及个人应用权限使用；教务保留全院管理权限。';
+        hint.hidden = !hint.textContent;
+      }
+      enabled.onchange = updateHint;
+      roleControls.forEach(control => { control.onchange = updateHint; });
+      updateHint();
+      const error = errorMessage();
+      const submit = button('保存配置', 'primary');
+      submit.type = 'submit';
+      form.append(element('h3', '', defaultName), fields, roleGroup, hint, error, submit);
+      form.onsubmit = event => {
+        event.preventDefault();
+        if (!form.reportValidity()) return;
+        save(() => app.store.saveApplication({
+          id, name: name.value.trim(), enabled: enabled.value === 'true',
+          allowedRoles: roleControls.filter(control => control.checked).map(control => control.value)
+        }), '应用配置已保存', error);
+      };
+      applicationSection.body.append(form);
+    }
+
+    return () => { disposed = true; };
+  }
+
+  global.RoundAdmin = { render };
+})(globalThis);

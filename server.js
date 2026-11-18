@@ -1,0 +1,582 @@
+const http = require('node:http');
+const https = require('node:https');
+const { mkdirSync, readFileSync, createReadStream, statSync } = require('node:fs');
+const { readFile } = require('node:fs/promises');
+const path = require('node:path');
+const { createData } = require('./backend/data');
+const { createMedia } = require('./backend/media');
+const { buildWorkbook, buildRecordHtml, buildRecordArchive } = require('./backend/export');
+const { createUploads } = require('./backend/uploads');
+const { createBackups } = require('./backend/backup');
+
+const cookieName = 'ward_round_session';
+const uiDirectory = path.join(__dirname, 'demo');
+const staticFiles = {
+  '/': 'index.html',
+  '/index.html': 'index.html',
+  '/app.css': 'app.css',
+  '/workflow.css': 'workflow.css',
+  '/app.js': 'app.js',
+  '/api.js': 'api.js',
+  '/media.js': 'media.js',
+  '/pages.js': 'pages.js',
+  '/store.js': 'store.js',
+  '/workflow.js': 'workflow.js',
+  '/admin.js': 'admin.js', '/admin.css': 'admin.css', '/insights.js': 'insights.js', '/lists.js': 'lists.js',
+  '/uploads.js': 'uploads.js', '/backup.js': 'backup.js'
+};
+const contentTypes = {
+  '.html': 'text/html; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8'
+};
+const megabyte = 1024 * 1024;
+
+function fault(status, message) {
+  return Object.assign(new Error(message), { status });
+}
+
+function json(response, status, value) {
+  response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
+  response.end(JSON.stringify(value));
+}
+
+function readBytes(request, limit) {
+  const declaredLength = Number(request.headers['content-length']);
+  if (declaredLength > limit) {
+    request.resume();
+    throw fault(413, '请求或文件超过大小限制。');
+  }
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let size = 0;
+    request.on('data', chunk => {
+      size += chunk.length;
+      if (size <= limit) {
+        chunks.push(chunk);
+      } else {
+        chunks.length = 0;
+        reject(fault(413, '请求或文件超过大小限制。'));
+      }
+    });
+    request.once('end', () => {
+      if (size <= limit) resolve(Buffer.concat(chunks, size));
+    });
+    request.once('error', reject);
+    request.once('aborted', () => reject(fault(400, '请求已中断。')));
+  });
+}
+
+async function readJson(request, limit = 64 * 1024) {
+  if (request.headers['content-type']?.split(';')[0].trim().toLowerCase() !== 'application/json') {
+    throw fault(415, '请发送 JSON 数据。');
+  }
+  const bytes = await readBytes(request, limit);
+  try {
+    const value = JSON.parse(bytes.toString('utf8'));
+    if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error();
+    return value;
+  } catch {
+    throw fault(400, '请求数据格式不正确。');
+  }
+}
+
+function tokenFrom(request) {
+  const cookies = request.headers.cookie?.split(';') || [];
+  for (const cookie of cookies) {
+    const [name, value] = cookie.trim().split('=');
+    if (name === cookieName && /^[\w-]{24,120}$/.test(value || '')) return value;
+  }
+  return null;
+}
+
+function setSession(response, token, secure) {
+  const maxAge = token ? 12 * 60 * 60 : 0;
+  response.setHeader('Set-Cookie', `${cookieName}=${token || ''}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAge}${secure ? '; Secure' : ''}`);
+}
+
+function enforceRequest(request, network) {
+  const host = (request.headers.host || '').toLowerCase();
+  const port = request.socket.localPort;
+  const scheme = request.socket.encrypted ? 'https:' : 'http:';
+  const local = network.host === '127.0.0.1'
+    && [`127.0.0.1:${port}`, `localhost:${port}`].includes(host);
+  const origin = network.origin?.origin || `${scheme}//${host}`;
+  if (!(network.origin ? host === network.origin.host : local)) {
+    throw fault(403, '请使用已配置的查房系统地址。');
+  }
+  if (request.method === 'GET' || request.method === 'HEAD') return;
+  if (request.headers['sec-fetch-site'] === 'cross-site'
+      || (request.headers.origin && request.headers.origin !== origin)) {
+    throw fault(403, '此操作必须从查房系统页面发起。');
+  }
+}
+
+function sendAttachment(request, response, attachment) {
+  const size = attachment.size;
+  const name = encodeURIComponent(attachment.name).replace(/['()*]/g, char => '%' + char.charCodeAt(0).toString(16));
+  response.setHeader('Content-Type', attachment.type);
+  response.setHeader('Content-Disposition', "inline; filename*=UTF-8''" + name);
+  response.setHeader('Accept-Ranges', 'bytes');
+
+  let start = 0;
+  let end = size - 1;
+  let status = 200;
+  const range = request.headers.range;
+  if (range) {
+    const matches = /^bytes=(\d*)-(\d*)$/.exec(range);
+    start = matches?.[1] ? Number(matches[1]) : Math.max(0, size - Number(matches?.[2]));
+    end = matches?.[1] && matches[2] ? Math.min(Number(matches[2]), size - 1) : size - 1;
+    if (!matches || (!matches[1] && !matches[2]) || !Number.isSafeInteger(start)
+        || !Number.isSafeInteger(end) || start > end || start >= size) {
+      response.writeHead(416, { 'Content-Range': `bytes */${size}` });
+      response.end();
+      return;
+    }
+    status = 206;
+    response.setHeader('Content-Range', `bytes ${start}-${end}/${size}`);
+  }
+  response.writeHead(status, { 'Content-Length': end - start + 1 });
+  if (request.method === 'HEAD') {
+    response.end();
+    return;
+  }
+  const stream = createReadStream(attachment.path, { start, end });
+  stream.once('error', () => response.destroy());
+  response.once('close', () => stream.destroy());
+  stream.pipe(response);
+}
+
+function configureHeaders(response) {
+  response.setHeader('Cache-Control', 'no-store');
+  response.setHeader('X-Content-Type-Options', 'nosniff');
+  response.setHeader('Referrer-Policy', 'no-referrer');
+  response.setHeader('Content-Security-Policy',
+    "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+    + "img-src 'self' blob: data:; media-src 'self' blob:; object-src 'none'; "
+    + "frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
+}
+
+function parsePage(query) {
+  const number = (name, fallback, max) => {
+    const raw = query.get(name);
+    if (raw === null) return fallback;
+    if (!/^[1-9]\d*$/.test(raw) || Number(raw) > max) throw fault(400, '分页参数无效。');
+    return Number(raw);
+  };
+  return { page: number('page', 1, 1_000_000), pageSize: number('pageSize', 20, 100) };
+}
+
+function dateRange(query) {
+  const { from, to } = Object.fromEntries(query);
+  const valid = value => {
+    const time = Date.parse(value + 'T00:00:00Z');
+    return /^\d{4}-\d{2}-\d{2}$/.test(value) && Number.isFinite(time)
+      && new Date(time).toISOString().slice(0, 10) === value;
+  };
+  if ((from && !valid(from)) || (to && !valid(to)) || (from && to && from > to)) {
+    throw fault(400, '请选择有效的日期范围。');
+  }
+  return { from, to };
+}
+
+function recordsPage(state, query) {
+  const { from, to } = dateRange(query);
+  const { page, pageSize } = parsePage(query);
+  const selected = state.records.filter(record => {
+    if (record.voidedAt && query.get('includeVoided') !== '1') return false;
+    if ((from && record.date < from) || (to && record.date > to)) return false;
+    return ['type', 'deptId', 'teacherId', 'activityTypeId'].every(key =>
+      !query.get(key) || record[key] === query.get(key));
+  }).sort((first, second) => second.submittedAt.localeCompare(first.submittedAt) || second.id.localeCompare(first.id));
+  return { records: selected.slice((page - 1) * pageSize, page * pageSize), total: selected.length, page, pageSize };
+}
+
+function scopedState(state, query) {
+  const { from, to } = dateRange(query);
+  const explicitRecord = state.records.find(record => record.id === query.get('recordId'));
+  const explicitTaskId = query.get('taskId') || explicitRecord?.taskId;
+  const authorizedTasks = new Set((state.lateGrants || []).filter(grant =>
+    !grant.usedAt && Date.parse(grant.expiresAt) > Date.parse(state.asOf)).map(grant => grant.taskId));
+  const tasks = state.tasks.filter(task => task.id === explicitTaskId || authorizedTasks.has(task.id)
+    || ((!to || (task.startDate || task.date) <= to) && (!from || (task.endDate || task.date) >= from)));
+  const taskIds = new Set(tasks.map(task => task.id));
+  const weeks = new Set(tasks.filter(task => task.type === 'bedside').map(task => task.deptId + ':' + task.week));
+  const records = state.records.filter(record => record.id === explicitRecord?.id || taskIds.has(record.taskId)
+    || ((!from || record.date >= from) && (!to || record.date <= to))
+    || (record.type === 'bedside' && weeks.has(record.deptId + ':' + record.week)));
+  return { ...state, tasks, records };
+}
+
+function requestHandler(data, media, network) {
+  const loginAttempts = new Map();
+  const permitted = user => user && (!network.allowedUsers || network.allowedUsers.includes(user.id)) ? user : null;
+  data.db.exec('CREATE TABLE IF NOT EXISTS upload_receipts(upload_id TEXT PRIMARY KEY, attachment_id TEXT NOT NULL, metadata_json TEXT NOT NULL) STRICT');
+  function attachmentInput(actor, input) {
+    data.authorizeUpload(actor);
+    const deptId = input.deptId || actor.deptId;
+    const state = data.state(actor);
+    if (!state.departments.some(item => item.id === deptId && item.active !== false)) throw fault(400, '请选择启用的附件所属科室。');
+    if (actor.role !== 'admin' && actor.deptId !== deptId) throw fault(403, '当前账号不能上传其他科室的附件。');
+    const teacher = state.teachers.find(item => item.id === input.teacherId && item.deptId === deptId && item.active !== false);
+    if (/^(image|video)\//.test(input.type) && !teacher) throw fault(400, '请先选择启用的带教教师再上传图片或视频。');
+    const moment = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', dateStyle: 'short', timeStyle: 'medium', hourCycle: 'h23' }).format(new Date());
+    return { ...input, deptId, watermark: teacher ? [teacher.name, moment, actor.name].join(' · ') : undefined };
+  }
+  const uploads = createUploads({ directory: path.join(network.dataDirectory, 'uploads'), save(actor, meta, bytes) {
+    const receipt = data.db.prepare('SELECT metadata_json FROM upload_receipts WHERE upload_id=?').get(meta.uploadId);
+    if (receipt) return JSON.parse(receipt.metadata_json);
+    const input = attachmentInput(actor, { ...meta, bytes });
+    data.db.exec('BEGIN IMMEDIATE');
+    try {
+      const attachment = media.save(actor, input);
+      data.db.prepare('INSERT INTO upload_receipts VALUES(?,?,?)').run(meta.uploadId, attachment.id, JSON.stringify(attachment));
+      data.db.exec('COMMIT'); return attachment;
+    } catch (error) { if (data.db.isTransaction) data.db.exec('ROLLBACK'); throw error; }
+  }});
+  const backups = createBackups({ db: data.db, directory: network.dataDirectory, authorize: data.authorizeAdmin, audit: data.auditBackup });
+  network.closeServices = () => backups.close?.();
+  const intervalHours = Number(process.env.WARD_ROUND_BACKUP_HOURS ?? 24);
+  if (Number.isFinite(intervalHours) && intervalHours > 0 && intervalHours <= 720) {
+    const timer = setInterval(() => {
+      try {
+        const actor = data.read().users.find(user => user.active !== false && user.role === 'admin');
+        if (actor) backups.create(actor);
+      } catch (error) { console.error('自动备份失败：' + error.message); }
+    }, Math.max(60000, intervalHours * 3600000));
+    timer.unref(); network.closeServices = () => { clearInterval(timer); backups.close?.(); };
+  }
+  function checkLoginRate(request) {
+    const address = request.socket.remoteAddress;
+    const now = Date.now();
+    if (loginAttempts.size > 1000) {
+      for (const [key, entry] of loginAttempts) {
+        if (entry.until <= now) loginAttempts.delete(key);
+      }
+    }
+    const previous = loginAttempts.get(address);
+    const entry = previous && previous.until > now ? previous : { attempts: 0, until: now + 60_000 };
+    entry.attempts++;
+    loginAttempts.set(address, entry);
+    if (entry.attempts > 15) throw fault(429, '登录尝试过于频繁，请稍后再试。');
+  }
+  return async (request, response) => {
+    configureHeaders(response);
+    try {
+      enforceRequest(request, network);
+      if (!request.url?.startsWith('/') || request.url.startsWith('//')) throw fault(400, '无效的请求地址。');
+      const url = new URL(request.url, 'http://localhost');
+      const route = url.pathname;
+      const { method } = request;
+
+      if (!route.startsWith('/api/')) {
+        if (!['GET', 'HEAD'].includes(method)) throw fault(405, '请求方式不支持。');
+        if (!Object.hasOwn(staticFiles, route)) throw fault(404, '找不到页面。');
+        const file = staticFiles[route];
+        let content = await readFile(path.join(uiDirectory, file));
+        if (file === 'index.html') {
+          content = Buffer.from(content.toString('utf8')
+            .replace('</head>', '<meta name="ward-round-backend" content="shared">\n</head>'));
+        }
+        response.writeHead(200, {
+          'Content-Type': contentTypes[path.extname(file)], 'Content-Length': content.length
+        });
+        response.end(method === 'HEAD' ? undefined : content);
+        return;
+      }
+
+      const token = tokenFrom(request);
+      if (route === '/api/session') {
+        if (method === 'GET') return json(response, 200, { user: permitted(data.authenticate(token)) });
+        if (method === 'POST') {
+          checkLoginRate(request);
+          const { username, password } = await readJson(request, 4096);
+          const session = data.login(username, password);
+          if (!session) throw fault(401, '账号或密码不正确。');
+          if (!permitted(session.user)) {
+            data.logout(session.token);
+            throw fault(401, '此账号未开通当前访问入口。');
+          }
+          loginAttempts.delete(request.socket.remoteAddress);
+          if (token) data.logout(token);
+          setSession(response, session.token, network.secure);
+          return json(response, 200, { user: session.user });
+        }
+        if (method === 'DELETE') {
+          if (token) data.logout(token);
+          setSession(response, null, network.secure);
+          response.writeHead(204).end();
+          return;
+        }
+        throw fault(405, '请求方式不支持。');
+      }
+
+      const actor = permitted(data.authenticate(token));
+      if (!actor) throw fault(401, '请先登录。');
+
+      if (method === 'GET' && route === '/api/state') {
+        const state = data.state(actor, url.searchParams.get('from') || undefined, url.searchParams.get('to') || undefined);
+        return json(response, 200, url.searchParams.get('scoped') === '1' ? scopedState(state, url.searchParams) : state);
+      }
+      if (method === 'GET' && route === '/api/records') {
+        const range = dateRange(url.searchParams);
+        return json(response, 200, recordsPage(data.state(actor, range.from, range.to), url.searchParams));
+      }
+      if (method === 'POST' && route === '/api/users') {
+        return json(response, 200, data.saveUser(actor, await readJson(request)));
+      }
+      const catalogRoutes = { '/api/departments': 'saveDepartment', '/api/teachers': 'saveTeacher',
+        '/api/activity-plans': 'saveActivityPlan', '/api/applications': 'saveApplication' };
+      if (method === 'POST' && Object.hasOwn(catalogRoutes, route)) {
+        return json(response, 200, data[catalogRoutes[route]](actor, await readJson(request)));
+      }
+      if (method === 'POST' && route === '/api/rules/batch') return json(response, 200, data.saveRules(actor, await readJson(request)));
+      if (method === 'GET' && route === '/api/exports/records.xlsx') {
+        const { from, to } = dateRange(url.searchParams);
+        const state = data.state(actor, from, to);
+        const filters = Object.fromEntries(['type', 'from', 'to', 'deptId', 'teacherId', 'activityTypeId', 'sort', 'dir']
+          .filter(key => url.searchParams.has(key)).map(key => [key, url.searchParams.get(key)]));
+        const bytes = buildWorkbook({ ...filters, state, asOf: state.asOf });
+        response.writeHead(200, { 'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+          'Content-Disposition': 'attachment; filename="ward-round-records.xlsx"', 'Content-Length': bytes.length });
+        return response.end(bytes);
+      }
+      const exportMatch = /^\/api\/records\/([^/]+)\/export$/.exec(route);
+      if (method === 'GET' && exportMatch) {
+        const state = data.state(actor);
+        const record = state.records.find(item => item.id === decodeURIComponent(exportMatch[1]));
+        if (!record) throw fault(404, '找不到可访问的记录。');
+        const bytes = Buffer.from(buildRecordHtml({ record, state, baseUrl: network.origin?.origin || 'http://' + request.headers.host }));
+        response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Content-Disposition': 'attachment; filename="ward-round-record.html"', 'Content-Length': bytes.length });
+        return response.end(bytes);
+      }
+      const archiveMatch = /^\/api\/records\/([^/]+)\/archive$/.exec(route);
+      if (method === 'GET' && archiveMatch) {
+        const state = data.state(actor);
+        const record = state.records.find(item => item.id === decodeURIComponent(archiveMatch[1]));
+        if (!record) throw fault(404, '找不到可访问的记录。');
+        const files = (record.attachments || []).map(ref => {
+          const file = media.get(actor, ref.id, state);
+          if (!file) throw fault(404, '记录中的附件文件缺失，暂时无法完整归档。');
+          return file;
+        });
+        if (files.reduce((sum, file) => sum + file.size, 0) > 200 * megabyte) throw fault(413, '单条归档超过200 MB，请单独下载材料。');
+        const attachments = files.map(file => ({ ...file, bytes: readFileSync(file.path) }));
+        const bytes = buildRecordArchive({ record, state, attachments });
+        response.writeHead(200, { 'Content-Type': 'application/zip', 'Content-Disposition': 'attachment; filename="ward-round-record.zip"', 'Content-Length': bytes.length });
+        return response.end(bytes);
+      }
+      if (method === 'GET' && route === '/api/audit') {
+        return json(response, 200, { auditLogs: data.audit(actor) });
+      }
+      if (route === '/api/backups' && method === 'GET') return json(response, 200, { backups: backups.list(actor) });
+      if (route === '/api/backups' && method === 'POST') return json(response, 201, backups.create(actor));
+      const backupMatch = /^\/api\/backups\/([^/]+)\/(download|restore)$/.exec(route);
+      if (backupMatch && backupMatch[2] === 'restore' && method === 'POST') {
+        const input = await readJson(request);
+        const result = backups.restore(actor, decodeURIComponent(backupMatch[1]), input.confirmation);
+        try { uploads.invalidate(); } catch (error) { console.error('数据已恢复，旧上传缓存清理失败：' + error.message); }
+        return json(response, 200, result);
+      }
+      if (backupMatch && backupMatch[2] === 'download' && method === 'GET') {
+        const file = backups.download(actor, decodeURIComponent(backupMatch[1]));
+        response.writeHead(200, { 'Content-Type': 'application/gzip', 'Content-Disposition': `attachment; filename="${file.name}"`, 'Content-Length': statSync(file.path).size });
+        createReadStream(file.path).on('error', error => response.destroy(error)).pipe(response);
+        return;
+      }
+      if (route === '/api/uploads' && method === 'POST') { data.authorizeUpload(actor); return json(response, 201, uploads.create(actor, await readJson(request))); }
+      const uploadMatch = /^\/api\/uploads\/([^/]+)(?:\/(complete|parts\/([0-9]+)))?$/.exec(route);
+      if (uploadMatch) {
+        const id = decodeURIComponent(uploadMatch[1]);
+        if (['PUT', 'POST'].includes(method)) data.authorizeUpload(actor);
+        if (!uploadMatch[2] && method === 'GET') return json(response, 200, uploads.status(actor, id));
+        if (!uploadMatch[2] && method === 'DELETE') return json(response, 200, { discarded: uploads.discard(actor, id) });
+        if (uploadMatch[3] !== undefined && method === 'PUT') return json(response, 200, uploads.putPart(actor, id, Number(uploadMatch[3]), await readBytes(request, 1024 * 1024)));
+        if (uploadMatch[2] === 'complete' && method === 'POST') return json(response, 201, uploads.complete(actor, id));
+      }
+      if (method === 'POST' && route === '/api/rules') {
+        return json(response, 200, data.saveRule(actor, await readJson(request)));
+      }
+      const ruleMatch = /^\/api\/rules\/([^/]+)$/.exec(route);
+      if (method === 'DELETE' && ruleMatch) {
+        return json(response, 200, data.disableRule(actor, decodeURIComponent(ruleMatch[1])));
+      }
+      if (method === 'POST' && route === '/api/activity-types') {
+        return json(response, 201, data.saveActivityType(actor, await readJson(request)));
+      }
+      if (method === 'POST' && route === '/api/records') {
+        return json(response, 200, data.submit(actor, await readJson(request), media.canonicalize));
+      }
+      const recordMatch = /^\/api\/records\/([^/]+)$/.exec(route);
+      if (recordMatch) {
+        const id = decodeURIComponent(recordMatch[1]);
+        if (method === 'GET') {
+          const record = data.state(actor).records.find(item => item.id === id);
+          if (!record) throw fault(404, '找不到可访问的记录。');
+          return json(response, 200, record);
+        }
+        if (method === 'PATCH') {
+          return json(response, 200, data.updateRecord(actor, id, await readJson(request), media.canonicalize));
+        }
+      }
+      const voidMatch = /^\/api\/records\/([^/]+)\/void$/.exec(route);
+      if (method === 'POST' && voidMatch) {
+        return json(response, 200, data.voidRecord(actor, decodeURIComponent(voidMatch[1]), await readJson(request)));
+      }
+      const authorizationMatch = /^\/api\/tasks\/([^/]+)\/late-authorization$/.exec(route);
+      if (method === 'POST' && authorizationMatch) {
+        return json(response, 200, data.authorizeLate(actor, decodeURIComponent(authorizationMatch[1]), await readJson(request)));
+      }
+      const memoMatch = /^\/api\/records\/([^/]+)\/memo$/.exec(route);
+      if (method === 'PATCH' && memoMatch) {
+        return json(response, 200, data.updateMemo(actor, decodeURIComponent(memoMatch[1]), await readJson(request)));
+      }
+      if (method === 'POST' && route === '/api/attachments') {
+        data.authorizeUpload(actor);
+        const type = (request.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
+        const encodedName = request.headers['x-filename'];
+        if (!encodedName) throw fault(400, '请提供附件文件名。');
+        const name = decodeURIComponent(encodedName);
+        const bytes = await readBytes(request, (type.startsWith('image/') ? 10 : 50) * megabyte);
+        const duration = request.headers['x-video-duration'] === undefined ? undefined : Number(request.headers['x-video-duration']);
+        return json(response, 201, media.save(actor, attachmentInput(actor, { name, type, bytes, duration,
+          deptId: request.headers['x-department-id'], teacherId: request.headers['x-teacher-id'] })));
+      }
+      const attachmentMatch = /^\/api\/attachments\/([^/]+)$/.exec(route);
+      if (attachmentMatch && ['GET', 'HEAD', 'DELETE'].includes(method)) {
+        const id = decodeURIComponent(attachmentMatch[1]);
+        const state = data.read();
+        if (method === 'DELETE') {
+          if (!media.discard(actor, id, state)) throw fault(404, '附件不存在或无法删除。');
+          response.writeHead(204).end();
+        } else {
+          if (actor.role !== 'admin') {
+            const links = state.records.filter(record => [...(record.attachments || []), ...(record.revisions || []).flatMap(revision => revision.previous?.attachments || [])].some(attachment => attachment.id === id));
+            if (links.length) {
+              const allowed = new Set(data.state(actor).records.map(record => record.id));
+              if (!links.some(record => allowed.has(record.id))) throw fault(404, '找不到可访问的附件。');
+            }
+          }
+          const attachment = media.get(actor, id, state);
+          if (!attachment) throw fault(404, '找不到可访问的附件。');
+          sendAttachment(request, response, attachment);
+        }
+        return;
+      }
+      throw fault(404, '找不到接口。');
+    } catch (error) {
+      request.resume();
+      if (!response.headersSent && !response.destroyed) {
+        const configured = error.status ?? error.statusCode;
+        const status = configured >= 400 && configured <= 599 ? configured
+          : error instanceof URIError ? 400 : 500;
+        if (status >= 500) console.error(error);
+        const message = status >= 500 && status !== 503 ? '服务暂时不可用，请重试。' : error.message;
+        json(response, status, { error: message, code: error.code || 'HTTP_' + status });
+      }
+    }
+  };
+}
+
+function localPasswords() {
+  return {
+    admin: process.env.WARD_ROUND_ADMIN_PASSWORD || 'local-admin-2026',
+    'staff-medicine': process.env.WARD_ROUND_MEDICINE_PASSWORD || 'local-medicine-2026',
+    'staff-surgery': process.env.WARD_ROUND_SURGERY_PASSWORD || 'local-surgery-2026',
+    'staff-pediatrics': process.env.WARD_ROUND_PEDIATRICS_PASSWORD || 'local-pediatrics-2026'
+  };
+}
+
+function networkConfiguration({ host, publicOrigin, tlsKey, tlsCert }) {
+  if (!['127.0.0.1', '0.0.0.0'].includes(host)) {
+    throw new Error('WARD_ROUND_HOST 可配置为 127.0.0.1 或 0.0.0.0。');
+  }
+  let origin;
+  if (publicOrigin) {
+    origin = new URL(publicOrigin);
+    if (!['http:', 'https:'].includes(origin.protocol) || origin.pathname !== '/'
+        || origin.username || origin.password || origin.search || origin.hash) {
+      throw new Error('WARD_ROUND_PUBLIC_ORIGIN 必须是完整的 HTTP 或 HTTPS 站点地址。');
+    }
+  }
+  if (host !== '127.0.0.1' && !origin) throw new Error('局域网模式需要配置 WARD_ROUND_PUBLIC_ORIGIN。');
+  if (Boolean(tlsKey) !== Boolean(tlsCert)) throw new Error('HTTPS 需要同时配置证书和私钥文件。');
+  if (tlsKey && origin && origin.protocol !== 'https:') throw new Error('HTTPS 证书需要匹配 HTTPS 公开地址。');
+  if (host !== '127.0.0.1' && origin.protocol === 'https:' && !tlsKey) {
+    throw new Error('局域网 HTTPS 模式需要配置证书。反向代理模式请保持监听本机。');
+  }
+  const external = host !== '127.0.0.1' || (origin && !['127.0.0.1', 'localhost'].includes(origin.hostname));
+  return {
+    host, origin, external: Boolean(external),
+    secure: Boolean(tlsKey) || origin?.protocol === 'https:',
+    tls: tlsKey ? { key: readFileSync(tlsKey), cert: readFileSync(tlsCert) } : null
+  };
+}
+
+async function startServer({
+  port = Number(process.env.WARD_ROUND_PORT ?? 8787),
+  dataDirectory = process.env.WARD_ROUND_DATA_DIR || path.join(__dirname, '.ward-round-data'),
+  passwords = localPasswords(),
+  clock,
+  host = process.env.WARD_ROUND_HOST || '127.0.0.1',
+  publicOrigin = process.env.WARD_ROUND_PUBLIC_ORIGIN,
+  tlsKey = process.env.WARD_ROUND_TLS_KEY,
+  tlsCert = process.env.WARD_ROUND_TLS_CERT,
+  lateGrantHours = Number(process.env.WARD_ROUND_LATE_GRANT_HOURS || 48),
+  allowedUsers = process.env.WARD_ROUND_ALLOWED_USERS?.split(',').map(value => value.trim()).filter(Boolean)
+} = {}) {
+  if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error('无效的端口。');
+  const network = networkConfiguration({ host, publicOrigin, tlsKey, tlsCert });
+  network.dataDirectory = dataDirectory;
+  mkdirSync(dataDirectory, { recursive: true });
+  const data = createData({ databasePath: path.join(dataDirectory, 'ward-round.sqlite'), passwords, clock, lateGrantHours });
+  let media;
+  let server;
+  try {
+    if (allowedUsers !== undefined) {
+      if (!Array.isArray(allowedUsers) || !allowedUsers.length || allowedUsers.length > 100
+          || !allowedUsers.every(id => typeof id === 'string' && data.read().users.some(user => user.id === id && user.active !== false)
+            && data.db.prepare('SELECT user_id FROM app_credentials WHERE user_id = ?').get(id))) {
+        throw new Error('访问入口的账号名单无效，请选择启用且设置密码的账号。');
+      }
+      network.allowedUsers = [...new Set(allowedUsers)];
+    }
+    if (network.external && data.hasDefaultCredentials(network.allowedUsers)) {
+      throw new Error('当前数据库仍有启用的演示默认密码。请先在本机管理页面重置密码或停用对应账号。');
+    }
+    media = createMedia(data.db, { directory: path.join(dataDirectory, 'attachments') });
+    const handler = requestHandler(data, media, network);
+    server = network.tls ? https.createServer({ ...network.tls, requestTimeout: 60000 }, handler)
+      : http.createServer({ requestTimeout: 60000 }, handler);
+    await new Promise((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(port, host, () => {
+        server.removeListener('error', reject);
+        resolve();
+      });
+    });
+  } catch (error) {
+    network.closeServices?.();
+    media?.cleanup?.();
+    data.close();
+    throw error;
+  }
+  server.once('close', () => {
+    network.closeServices?.();
+    media.cleanup?.();
+    data.close();
+  });
+  server.wardRoundUrl = network.origin?.origin || `${network.secure ? 'https' : 'http'}://127.0.0.1:${server.address().port}`;
+  return server;
+}
+
+if (require.main === module) {
+  startServer().then(server => {
+    console.log(`教学查房联调版 ${server.wardRoundUrl}/`);
+  }).catch(error => {
+    console.error(error.message);
+    process.exitCode = 1;
+  });
+}
+
+module.exports = { startServer, networkConfiguration };
