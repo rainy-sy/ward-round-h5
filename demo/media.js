@@ -431,7 +431,7 @@
       }
     };
 
-    if (!hasMicrophone) feedback.textContent = "此浏览器或页面无法调用麦克风，可添加已有音频。";
+    if (!hasMicrophone) feedback.textContent = "也可以点「选择文件」上传手机已录好的音频。";
     queueMicrotask(update);
 
     return {

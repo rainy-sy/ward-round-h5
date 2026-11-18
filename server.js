@@ -280,7 +280,8 @@ function requestHandler(data, media, network) {
             .replace('</head>', '<meta name="ward-round-backend" content="shared">\n</head>'));
         }
         response.writeHead(200, {
-          'Content-Type': contentTypes[path.extname(file)], 'Content-Length': content.length
+          'Content-Type': contentTypes[path.extname(file)], 'Content-Length': content.length,
+          'Cache-Control': 'no-store'
         });
         response.end(method === 'HEAD' ? undefined : content);
         return;
