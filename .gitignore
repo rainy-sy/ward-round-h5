@@ -1,4 +1,5 @@
 /.ward-round-data/
+/tmp/
 /node_modules/
 /.env
 /output/
