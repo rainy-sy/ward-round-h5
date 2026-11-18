@@ -317,6 +317,23 @@
   }
 
   window.addEventListener('hashchange', render);
+
+  function installInsecureNotice() {
+    if (!remote || window.isSecureContext !== false) return;
+    const bar = document.createElement('div');
+    bar.className = 'protocol-notice';
+    const text = document.createElement('span');
+    text.textContent = '当前是 HTTP 地址，录音功能被浏览器禁用。';
+    const link = document.createElement('a');
+    link.href = 'https://' + window.location.hostname + ':8443/';
+    link.textContent = '改用 HTTPS 打开';
+    bar.append(text, link);
+    const header = document.querySelector('.topbar');
+    if (header) header.insertAdjacentElement('afterend', bar);
+  }
+
+  installInsecureNotice();
+
   try {
     if (remote) startRemote();
     else startLocal();

@@ -56,6 +56,22 @@ svg { vertical-align: middle; flex-shrink: 0; }
   gap: 7px;
 }
 .brand { display: inline-flex; align-items: center; gap: 6px; text-decoration: none; color: var(--ink); font-size: 14px; font-weight: 750; white-space: nowrap; }
+.protocol-notice {
+  max-width: 430px;
+  margin: 0 auto;
+  padding: 9px 14px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  background: var(--amber-soft);
+  color: var(--amber);
+  border-bottom: 1px solid #f0dcb4;
+  font-size: 13px;
+  line-height: 1.4;
+}
+.protocol-notice a { color: var(--amber); font-weight: 700; text-decoration: underline; white-space: nowrap; }
+.media-hint-warn { color: var(--amber); }
 .brand svg { width: 28px; height: 28px; padding: 5px; border-radius: 8px; background: var(--blue); color: white; }
 .account-controls { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .local-badge { display: inline-flex; align-items: center; gap: 4px; color: var(--muted); font-size: 11px; white-space: nowrap; }

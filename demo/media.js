@@ -13,6 +13,18 @@
   const rendered = new WeakMap();
   let database;
 
+  const HINT_TEXT = "图片单张 ≤10 MB，视频单个 ≤50 MB 且 ≤15 秒，音频单个 ≤50 MB。";
+
+  function microphoneBlockedReason() {
+    if (globalThis.isSecureContext === false) {
+      return "当前地址是 HTTP，手机浏览器会禁用麦克风，所以录音按钮不可用。请改用 HTTPS 地址打开本页。";
+    }
+    if (!globalThis.MediaRecorder) {
+      return "当前浏览器不支持网页录音。请改用 Chrome 或 Safari 打开，或点「选择文件」上传手机录好的音频。";
+    }
+    return "没有检测到可用的麦克风，请检查系统是否授予了麦克风权限，或点「选择文件」上传已有音频。";
+  }
+
   function element(tag, className, label) {
     const node = document.createElement(tag);
     if (className) node.className = className;
@@ -283,7 +295,8 @@
 
   function create(host, { onChange, watermark, remote = false, deptId, teacherId } = {}) {
     const panel = element("div", "media-editor field");
-    const hint = element("p", "muted media-hint", "图片单张 ≤10 MB，视频单个 ≤50 MB 且 ≤15 秒，音频单个 ≤50 MB。");
+    const hint = element("p", "muted media-hint");
+    hint.textContent = HINT_TEXT;
     const input = element("input", "media-file");
     input.type = "file";
     input.accept = "image/*,video/*,audio/*,.m4a,.ogg,.opus,.webm,.heic";
@@ -309,6 +322,8 @@
     function update() {
       if (destroyed) return;
       input.disabled = saving || Boolean(fileQueue);
+      hint.textContent = hasMicrophone ? HINT_TEXT : microphoneBlockedReason();
+      hint.classList.toggle("media-hint-warn", !hasMicrophone);
       record.disabled = !hasMicrophone || saving || requestPending || stopping;
       record.textContent = requestPending ? "等待麦克风权限…" : stopping ? "正在保存录音…" : recorder ? "停止录音" : "开始录音";
       items.replaceChildren(...drafts.map((draft, index) => {
