@@ -57,6 +57,8 @@
       saveTeacher: body => request('/teachers', { method: 'POST', body }),
       saveActivityPlan: body => request('/activity-plans', { method: 'POST', body }),
       saveApplication: body => request('/applications', { method: 'POST', body }),
+      saveReminder: body => request('/reminders', { method: 'POST', body }),
+      runReminders: () => request('/reminders/run', { method: 'POST', body: {} }),
       records: query => request('/records?' + new URLSearchParams(Object.entries(query).filter(([, value]) => value !== undefined && value !== ''))),
       backups: () => request('/backups'),
       createBackup: () => request('/backups', { method: 'POST', body: {} }),

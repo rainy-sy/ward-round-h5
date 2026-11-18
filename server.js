@@ -23,6 +23,7 @@ const staticFiles = {
   '/store.js': 'store.js',
   '/workflow.js': 'workflow.js',
   '/admin.js': 'admin.js', '/admin.css': 'admin.css', '/insights.js': 'insights.js', '/lists.js': 'lists.js',
+  '/reminders.js': 'reminders.js',
   '/uploads.js': 'uploads.js', '/backup.js': 'backup.js'
 };
 const contentTypes = {
@@ -403,6 +404,12 @@ function requestHandler(data, media, network) {
       }
       if (method === 'POST' && route === '/api/activity-types') {
         return json(response, 201, data.saveActivityType(actor, await readJson(request)));
+      }
+      if (method === 'POST' && route === '/api/reminders') {
+        return json(response, 201, data.saveReminder(actor, await readJson(request)));
+      }
+      if (method === 'POST' && route === '/api/reminders/run') {
+        return json(response, 200, data.runReminders(actor));
       }
       if (method === 'POST' && route === '/api/records') {
         return json(response, 200, data.submit(actor, await readJson(request), media.canonicalize));

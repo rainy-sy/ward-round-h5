@@ -472,7 +472,7 @@
           <label class="field"><span>新活动类型</span><input name="name" placeholder="输入类型名称" maxlength="36" required></label>
           <button class="btn primary" type="submit">添加类型</button>
         </form>
-      </section>` : '<div data-admin-extension></div><div data-backup-extension></div>'}
+      </section>` : '<div data-admin-extension></div><div data-reminder-extension></div><div data-backup-extension></div>'}
       ${app.remote && !editing ? `<section class="card record-section"><h2>批量排班</h2><p class="muted">同时选择科室和执行日，已有相同周期规则会跳过。</p>
         <form data-form="batch-rule" class="stack"><label class="field"><span>业务类型</span><select name="type"><option value="teaching">教学查房（每两周）</option><option value="bedside">床头带教（每周）</option></select></label>
         <fieldset><legend>科室</legend>${state.departments.filter(item => item.active !== false).map(item => `<label class="check-field"><input type="checkbox" name="deptIds" value="${app.escape(item.id)}">${app.escape(item.name)}</label>`).join('')}</fieldset>
@@ -607,6 +607,8 @@
     const releases = [];
     const adminHost = host.querySelector('[data-admin-extension]');
     if (adminHost && window.RoundAdmin) releases.push(RoundAdmin.render(adminHost, params, app));
+    const reminderHost = host.querySelector('[data-reminder-extension]');
+    if (reminderHost && window.RoundReminders) releases.push(RoundReminders.render(reminderHost, params, app));
     const backupHost = host.querySelector('[data-backup-extension]');
     if (backupHost && window.RoundBackup) releases.push(RoundBackup.render(backupHost, params, app));
     const historyHost = host.querySelector('[data-history-list]');

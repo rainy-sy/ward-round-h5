@@ -4,6 +4,7 @@ const { createHash, randomBytes, randomUUID, scryptSync, timingSafeEqual } = req
 const { DatabaseSync } = require('node:sqlite');
 const RoundStore = require('../demo/store.js');
 const { createCatalog, defaultApplications } = require('./catalog');
+const { createReminders } = require('./reminders');
 
 const dayMs = 86_400_000;
 const sessionLifeMs = 12 * 60 * 60 * 1000;
@@ -325,12 +326,18 @@ function createData({ databasePath, passwords, clock = () => new Date(), lateGra
       return transaction(() => {
         const user = userFor(actor, store.read());
         store.ensureTasks(start, end);
-        const { departments, users, teachers, activityTypes, rules, tasks, records, activityPlans = [], applications = defaultApplications(), userApplications = {} } = store.read();
+        const { departments, users, teachers, activityTypes, rules, tasks, records, activityPlans = [], applications = defaultApplications(), userApplications = {},
+          reminderRules = [], notificationJobs = [], notificationQueueInfo = null } = store.read();
         const lateGrants = grantRows();
         const asOf = new Date(time()).toISOString();
         if (user.role === 'admin') {
           return { departments, users, teachers, activityTypes, rules, tasks, records,
-            activityPlans, applications, userApplications, auditLogs: auditRows(), lateGrants, asOf };
+            activityPlans, applications, userApplications, auditLogs: auditRows(), lateGrants, asOf,
+            reminderRules,
+            notificationJobs: [...notificationJobs]
+              .sort((first, second) => String(second.createdAt).localeCompare(String(first.createdAt))
+                || String(second.id).localeCompare(String(first.id))).slice(0, 100),
+            notificationQueueInfo };
         }
 
         const inDept = (item) => item.deptId === user.deptId;
@@ -404,6 +411,8 @@ function createData({ databasePath, passwords, clock = () => new Date(), lateGra
 
     const catalog = createCatalog({ read: store.read, write: writeSnapshot, adminWrite, userFor, auditEntry,
       revokeSessions: id => deleteUserSessions.run(id) });
+
+    const reminders = createReminders({ read: store.read, write: writeSnapshot, adminWrite, userFor, auditEntry });
 
     function saveUser(actor, input) {
       return adminWrite(actor, () => {
@@ -716,7 +725,8 @@ function createData({ databasePath, passwords, clock = () => new Date(), lateGra
 
     return {
       db, read: store.read, login, authenticate, logout, hasDefaultCredentials, state, saveRule, disableRule,
-      ...catalog, saveRules, saveUser, submit, updateRecord, voidRecord, authorizeLate, updateMemo, audit, close,
+      ...catalog, saveReminder: reminders.saveReminder, runReminders: reminders.run,
+      saveRules, saveUser, submit, updateRecord, voidRecord, authorizeLate, updateMemo, audit, close,
       authorizeAdmin, authorizeUpload, auditBackup: (actor, action, id) => auditEntry(actor, action, 'backup', id)
     };
   } catch (error) {
