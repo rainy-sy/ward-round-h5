@@ -631,8 +631,9 @@ function createData({ databasePath, passwords, clock = () => new Date(), lateGra
             || (fields.userId !== undefined && fields.userId !== user.id)) {
           fail(403, '不能为其他上报人或科室提交记录。');
         }
-        const { type, taskId, date, teacherId, topic, activityTypeId, participants, notes, requestId } = fields;
+        const { type, taskId, date, teacherId, topic, activityTypeId, participants, notes, requestId, unscheduled } = fields;
         requireApplication(user, type);
+        if (unscheduled !== undefined && typeof unscheduled !== 'boolean') fail(400, '无排班标记格式不正确。');
         if (taskId) {
           const task = snapshot.tasks.find((item) => item.id === taskId);
           if (!task) fail(404, '找不到这条上报任务。');
@@ -646,6 +647,7 @@ function createData({ databasePath, passwords, clock = () => new Date(), lateGra
         }
         const inputRecord = {
           type, taskId, date, teacherId, topic, activityTypeId, participants, notes, requestId,
+          unscheduled: unscheduled === true,
           userId: user.id, deptId: user.deptId, attachments: []
         };
         const previous = requestId?.trim()

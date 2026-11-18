@@ -117,7 +117,8 @@
     const type = state.activityTypes.find(item => item.id === record.activityTypeId);
     const classification = record.type === 'non-teaching'
       ? '<span class="pill blue">非教学日完成</span>'
-      : type ? `<span class="pill violet">${app.escape(type.name)}</span>` : '';
+      : record.unscheduled ? '<span class="pill amber">非查房日完成</span>'
+        : type ? `<span class="pill violet">${app.escape(type.name)}</span>` : '';
     const detail = [
       nameOf(state.departments, record.deptId),
       nameOf(state.teachers, record.teacherId, '教师未填'),
@@ -269,6 +270,10 @@
     const descriptions = weekly
       ? '按周查看带教任务，每个纳入计划的科室每周完成一次即达标。'
       : '查看双周排班产生的月度任务。点选日期即可查看各科室的上报情况。';
+    const actor = app.actor();
+    const ownScheduled = state.tasks.some(task => task.type === 'teaching' && task.deptId === actor?.deptId
+      && task.date === selected && task.active !== false && !task.cancelledAt);
+    const canCreateUnscheduled = !weekly && actor?.role === 'staff' && selected <= today && !ownScheduled;
     const extraAction = !weekly && app.actor()?.role === 'staff'
       ? button('新建非排班记录', 'new-report', 'non-teaching', 'primary') : '';
     return `${pageHead(app.escape(app.label(view)), descriptions, extraAction + button('数据统计', 'stats', view))}
@@ -301,6 +306,9 @@
             : empty(weekly ? '本周暂无符合条件的带教任务。' : '这一天暂无符合条件的查房任务。')}
         </section>
       </div>
+      ${canCreateUnscheduled ? `<section class="card"><div class="card-head"><div><h2>当天没有本科室排班</h2>
+        <p>可直接补录一次查房，记录标记为「非查房日完成」，只计入记录数，不计入总共应查和完成率。</p></div>
+        ${button('无排班新建', 'unscheduled-report', selected, 'primary')}</div></section>` : ''}
       ${!weekly ? teachingRecords(state, department, teacher, start, end) : ''}`;
   }
 
@@ -513,6 +521,7 @@
         period: () => app.go(view, { ...params, date: value }),
         record: () => app.go('record', { id: value }),
         'new-report': () => app.go('report', { type: value, date: app.today() }),
+        'unscheduled-report': () => app.go('report', { type: 'teaching', date: value, unscheduled: '1' }),
         'task-report': () => {
           const item = task();
           if (!item) return;

@@ -67,8 +67,9 @@
         ? '请用对应科室的账号登录后重新打开任务。'
         : '切换为对应科室的演示人员后重新打开任务。', type);
     }
-    if (type === 'teaching' && !task) {
-      return block(host, app, '请选择排班任务', '从教学查房日历选择一条本科室任务。额外活动可从非教学日入口上报。', type);
+    const unscheduled = type === 'teaching' && !task && params.unscheduled === '1';
+    if (type === 'teaching' && !task && !unscheduled) {
+      return block(host, app, '请选择排班任务', '从教学查房日历选择一条本科室任务；当天没有排班时可使用“无排班新建”。', type);
     }
     const grant = lateGrant(task, state);
     if (task && !['due', 'grace'].includes(app.store.status(task, state)) && !grant) {
@@ -81,11 +82,12 @@
     }
     const teachers = state.teachers.filter(teacher => teacher.deptId === actor.deptId && teacher.active !== false);
     const departments = state.departments;
-    const date = type === 'teaching' ? task.date : (params.date || app.today());
+    const date = task ? task.date : (params.date || app.today());
     const requestId = global.crypto?.randomUUID?.() || Date.now() + '-' + Math.random().toString(36).slice(2);
-    const back = () => app.go(type, task ? { date: task.date } : {});
+    const back = () => app.go(type, task || unscheduled ? { date } : {});
     host.innerHTML = screen(app, '新建' + app.label(type) + '记录',
-      task ? '提交后更新对应的排班任务' : '作为一条独立的活动记录保存', app.label(type))
+      task ? '提交后更新对应的排班任务' : (unscheduled ? '无排班新建，标记为非查房日完成，不计入应查' : '作为一条独立的活动记录保存'), app.label(type))
+      + (unscheduled ? '<p class="grant-notice">当天没有本科室教学查房排班。这条记录会标记为「非查房日完成」，只计入记录数，不计入总共应查和完成率。</p>' : '')
       + (grant ? '<p class="grant-notice">教务已授权补报，有效至 ' + app.escape(when(grant.expiresAt))
         + '。授权原因 ' + app.escape(grant.reason) + '</p>' : '')
       + '<form id="ward-report-form" class="stack">'
@@ -151,6 +153,7 @@
         if (!app.isCurrent()) return;
         const record = await app.store.submit({
           ...fields, type, taskId: task?.id,
+          ...(unscheduled ? { unscheduled: true } : {}),
           ...(!app.remote ? { deptId: actor.deptId, userId: actor.id } : {}),
           attachments, requestId
         });
@@ -308,7 +311,9 @@
     host.innerHTML = screen(app, app.label(record.type) + '记录', '记录已保存，可从活动清单和统计查看。', app.label(record.type))
       + '<div class="stack"><section class="card">'
       + '<div class="card-head"><h2>' + app.escape(record.topic) + '</h2>'
-      + (record.voidedAt ? '<span class="pill red">已撤销</span>' : task ? pill(app, record.completion) : '<span class="pill blue">' + (record.type === 'non-teaching' ? '非教学日完成' : '已上报') + '</span>') + '</div>'
+      + (record.voidedAt ? '<span class="pill red">已撤销</span>' : task ? pill(app, record.completion)
+        : '<span class="pill ' + (record.type === 'non-teaching' ? 'blue' : 'amber') + '">'
+          + (record.type === 'non-teaching' ? '非教学日完成' : record.unscheduled ? '非查房日完成' : '已上报') + '</span>') + '</div>'
       + (record.voidedAt ? '<div class="void-notice">于 ' + app.escape(when(record.voidedAt)) + ' 由 '
         + app.escape(name(state.users, record.voidedBy)) + ' 撤销。原因 ' + app.escape(record.voidReason) + '。本条记录保留供核对。</div>' : '')
       + '<dl class="record-facts">' + facts.map(([label, value]) => '<div><dt>' + app.escape(label)

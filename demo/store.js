@@ -326,7 +326,12 @@
         }
         return task;
       }
-      assert(input.type !== 'teaching', '教学查房须从查房任务进入上报。');
+      if (input.type === 'teaching') {
+        assert(input.unscheduled === true, '教学查房须从查房任务进入上报；当天无排班时请使用“无排班新建”。', 409, 'TASK_REQUIRED');
+        const scheduled = state.tasks.some((item) => item.type === 'teaching' && item.deptId === input.deptId
+          && item.date === activityDate && item.active !== false && !item.cancelledAt);
+        assert(!scheduled, '当天已有本科室教学查房排班，请从任务进入上报。', 409, 'SCHEDULED_TASK_EXISTS');
+      }
       if (input.type === 'bedside') {
         const week = weekStart(activityDate);
         assert(week === weekStart(today(now)), '床头带教只能补充本周的活动记录。');
@@ -393,6 +398,7 @@
         completion
       };
       if (requestId) record.requestId = requestId;
+      if (input.type === 'teaching' && !task) record.unscheduled = true;
       state.records.push(record);
       write(state);
       return record;
