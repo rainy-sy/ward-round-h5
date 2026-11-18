@@ -410,7 +410,8 @@
           if (failure) {
             feedback.textContent = failure;
           } else if (bytes) {
-            const type = active.mimeType || chunks[0].type || "audio/webm";
+            // 只保留主类型，避免 audio/webm;codecs=opus 这类带参数的类型影响服务端校验。
+            const type = (active.mimeType || chunks[0].type || "audio/webm").split(";")[0].trim();
             const blob = new Blob(chunks, { type });
             drafts.push({ name: recordingName(type), type, blob });
             feedback.textContent = "录音已加入待保存附件。";

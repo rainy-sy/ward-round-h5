@@ -159,6 +159,11 @@ test('会话24小时到期、UUID路径及文件大小/声明边界', (t) => {
   assert.throws(() => f.uploads.create(actor, meta(bytes, { type: 'image/png', size: 10 * partSize + 1 })), { status: 413 });
   assert.throws(() => f.uploads.create(actor, meta(bytes, { deptId: 'surgery' })), { status: 403 });
   assert.throws(() => f.uploads.create(actor, meta(bytes, { type: 'text/html' })), { status: 415 });
+  // 录音器会给出带编解码参数的 MIME，应归一化成主类型后正常保存。
+  const codecBytes = Buffer.from('webm-codec-demo');
+  const codec = f.uploads.create(actor, meta(codecBytes, { type: 'audio/webm;codecs=opus' }));
+  f.uploads.putPart(actor, codec.id, 0, codecBytes);
+  assert.equal(f.uploads.complete(actor, codec.id).attachment.type, 'audio/webm');
   assert.throws(() => f.uploads.status(actor, '../escape'), { status: 400 });
   assert.equal(f.uploads.discard(actor, randomUUID()), false);
   assert.equal(f.uploads.create(actor, meta(bytes, { size: 50 * partSize })).partCount, 50);

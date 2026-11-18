@@ -157,7 +157,9 @@ function createUploads({ directory, save, clock = () => Date.now() }) {
     if (!actor?.id || !actor.deptId) fail(401, '请先登录再上传文件。');
     if (!input || typeof input !== 'object' || Array.isArray(input)) fail(400, '上传信息格式不正确。');
     const name = typeof input.name === 'string' ? input.name.trim() : '';
-    const type = typeof input.type === 'string' ? input.type.trim().toLowerCase() : '';
+    // 录音器常返回带参数的 MIME（如 audio/webm;codecs=opus），只保留主类型再校验。
+    const type = typeof input.type === 'string'
+      ? input.type.split(';')[0].trim().toLowerCase() : '';
     if (!name || name.length > 255 || /[\x00-\x1f\x7f]/.test(name)) fail(400, '请提供有效的文件名。');
     if (!/^(image|video|audio)\/[a-z0-9.+-]+$/.test(type)) fail(415, '请选择图片、视频或音频文件。');
     const limit = type.startsWith('image/') ? 10 * partSize : maximumSize;

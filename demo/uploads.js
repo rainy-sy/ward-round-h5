@@ -188,9 +188,11 @@
     progress(options.onProgress, 'hashing', 0, blob.size, false);
     const bytes = new Uint8Array(await blob.arrayBuffer());
     const sha = await digest(bytes);
+    // 录音器给出的类型可能带编解码参数（audio/webm;codecs=opus），上报主类型即可。
+    const declaredType = String(options.type || blob.type || '').split(';')[0].trim().toLowerCase();
     const meta = {
       name: options.name || blob.name || '附件',
-      type: options.type || blob.type,
+      type: declaredType,
       size: blob.size,
       sha256: sha,
       deptId: options.deptId ?? user.deptId,
