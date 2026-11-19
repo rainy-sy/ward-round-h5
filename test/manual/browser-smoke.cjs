@@ -199,7 +199,21 @@ async function run() {
     let state = await evaluate('fetch("/api/state").then(response=>response.json())');
     const department = state.departments.find(item => item.name === '验收测试科室');
     assert.ok(department);
-    await saveCatalog(1, { name: '验收测试教师', deptId: department.id }, '验收测试教师');
+    // 教师名录已改为由账号派生（commit 2279933），不再有独立教师编辑表单。
+    // 通过「账号管理」新增科室人员，断言教师名录自动出现该教师。
+    await route('settings');
+    const teacherPassword = randomBytes(20).toString('base64url');
+    await fill('form[data-form="user"]', {
+      username: 'qa.teacher', name: '验收测试教师', deptId: department.id,
+      role: 'staff', active: 'true', password: teacherPassword
+    });
+    await submit('form[data-form="user"]');
+    await until(() => evaluate('fetch("/api/state").then(r=>r.json()).then(s=>s.teachers.some(t=>t.name==="验收测试教师"))'),
+      'Teacher was not derived from account');
+    await route('settings');
+    await until(() => evaluate('document.querySelector(".admin-extension").textContent.includes("验收测试教师")'),
+      'Derived teacher not rendered in catalog');
+    checks.push('Saved 验收测试教师 (derived from account)');
     await saveCatalog(2, { name: '验收测试活动' }, '验收测试活动');
     state = await evaluate('fetch("/api/state").then(response=>response.json())');
     const activityType = state.activityTypes.find(item => item.name === '验收测试活动');

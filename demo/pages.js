@@ -362,7 +362,7 @@
     return `<section class="card record-section">
       <div class="card-head"><h2>${editing ? '编辑用户' : '新增用户'}</h2>${editing ? button('新增用户', 'user-edit', '', 'quiet') : ''}</div>
       <form data-form="user" data-user-id="${app.escape(editing?.id || '')}" class="stack">
-        <label class="field"><span>登录用户名</span><input ${editing ? 'readonly' : 'name="username" required pattern="[A-Za-z0-9._-]{3,64}" placeholder="例如 li.medicine"'} value="${app.escape(editing?.id || '')}" minlength="3" maxlength="64"></label>
+        <label class="field"><span>登录用户名</span><input ${editing ? 'readonly' : 'name="username" required pattern="[A-Za-z0-9._\\-]{3,64}" placeholder="例如 li.medicine"'} value="${app.escape(editing?.id || '')}" minlength="3" maxlength="64"></label>
         <div class="field-grid">
           <label class="field"><span>姓名</span><input name="name" value="${app.escape(editing?.name || '')}" maxlength="80" required></label>
           <label class="field"><span>科室</span><select name="deptId" required>${optionList(state.departments, editing?.deptId || '', '请选择科室')}</select></label>
