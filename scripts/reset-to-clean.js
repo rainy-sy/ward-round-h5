@@ -1,109 +1,119 @@
 #!/usr/bin/env node
-// 把已运行过的联调库重置为干净初始环境。
-// 保留：系统基础配置（科室、活动类型、上报入口）、4 个正式账号、证书。
-// 清空：全部演示业务数据（排班规则、任务、记录）、多余账号、附件、日志、会话、上传收据。
-//
-// 用法：
-//   node scripts/reset-to-clean.js --dry-run   仅打印将要执行的动作，不落库
-//   node scripts/reset-to-clean.js             正式执行（需先停服务并备份）
+'use strict';
 
 const fs = require('node:fs');
 const path = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
+const { createBackups } = require('../backend/backup');
+const { createUploads } = require('../backend/uploads');
 
-const dryRun = process.argv.includes('--dry-run');
-const ROOT = path.resolve(__dirname, '..');
-const DATA_DIR = path.join(ROOT, '.ward-round-data');
-const DB_PATH = path.join(DATA_DIR, 'ward-round.sqlite');
-const STATE_KEY = 'teaching-rounds-demo-v1';
-
-// 干净环境保留的账号（ID -> 姓名、科室、角色、启用）
-const KEEP_USERS = [
+const stateKey = 'teaching-rounds-demo-v1';
+const keepUsers = [
   { id: 'admin', name: '教务管理员', deptId: 'medicine', role: 'admin', active: true },
   { id: 'teacher1', name: '李老师', deptId: 'medicine', role: 'staff', active: true },
   { id: 'teacher2', name: '周老师', deptId: 'surgery', role: 'staff', active: true },
   { id: 'teacher3', name: '赵老师', deptId: 'pediatrics', role: 'staff', active: true }
 ];
+const keepIds = new Set(keepUsers.map(user => user.id));
 
-// app_state 顶层字段：保留基础配置，清空业务数据
-const KEEP_STATE_KEYS = [
-  'departments', 'activityTypes', 'applications',
-  'activityPlans', 'reminderRules', 'notificationJobs', 'notificationQueueInfo'
-];
-
-function main() {
-  if (!fs.existsSync(DB_PATH)) throw new Error('数据库不存在：' + DB_PATH);
-  const db = new DatabaseSync(DB_PATH);
-  const log = (...a) => console.log(...a);
-
-  log(dryRun ? '=== DRY RUN（不落库）===' : '=== 正式清理 ===');
-
-  // ---- 读取现状并计算将要做的改动 ----
-  const stateRow = db.prepare('SELECT value FROM app_state WHERE key = ?').get(STATE_KEY);
-  if (!stateRow) throw new Error('app_state 缺少 key=' + STATE_KEY);
-  const state = JSON.parse(stateRow.value);
-
-  const cleared = {};
-  for (const key of Object.keys(state)) {
-    if (KEEP_STATE_KEYS.includes(key) || !Array.isArray(state[key])) continue;
-    cleared[key] = state[key].length;
-    state[key] = [];
-  }
-  state.teachers = KEEP_USERS
-    .filter((u) => u.role !== 'admin' && u.id !== 'phone')
-    .map((u) => ({ id: u.id, name: u.name, deptId: u.deptId, active: u.active }));
-  state.users = KEEP_USERS.map((u) => ({ ...u }));
-
-  const allUsers = db.prepare('SELECT id FROM app_users').all().map((r) => r.id);
-  const keepIds = KEEP_USERS.map((u) => u.id);
-  const removeIds = allUsers.filter((id) => !keepIds.includes(id));
-
-  const tables = ['app_audit', 'app_sessions', 'attachments', 'upload_receipts', 'app_late_grants'];
-  const tableCounts = {};
-  for (const t of tables) tableCounts[t] = db.prepare('SELECT COUNT(*) n FROM ' + t).get().n;
-
-  const attachmentsDir = path.join(DATA_DIR, 'attachments');
-  const uploadsDir = path.join(DATA_DIR, 'uploads');
-  const mediaFiles = fs.existsSync(attachmentsDir)
-    ? fs.readdirSync(attachmentsDir).filter((f) => f.endsWith('.media')) : [];
-  const uploadDirs = fs.existsSync(uploadsDir)
-    ? fs.readdirSync(uploadsDir).filter((d) => fs.statSync(path.join(uploadsDir, d)).isDirectory()) : [];
-
-  log('业务数据清空:', JSON.stringify(cleared));
-  log('教师名录重建:', state.teachers.map((t) => t.name + '(' + t.id + ')').join(', '));
-  log('删除账号:', removeIds.join(', ') || '(无)');
-  log('关联表清空:', JSON.stringify(tableCounts));
-  log('删除媒体文件:', mediaFiles.length, '个；上传残留目录:', uploadDirs.length, '个');
-
-  // ---- 写操作：全部包在事务里，且受 dry-run 控制 ----
-  if (!dryRun) {
-    db.exec('BEGIN');
-    db.prepare('UPDATE app_state SET value = ? WHERE key = ?').run(JSON.stringify(state), STATE_KEY);
-    for (const u of KEEP_USERS) {
-      db.prepare('UPDATE app_users SET name = ?, dept_id = ?, role = ?, active = ? WHERE id = ?')
-        .run(u.name, u.deptId, u.role, u.active ? 1 : 0, u.id);
+function resetToClean({ directory, dryRun = false, log = console.log }) {
+  const root = fs.realpathSync(directory);
+  const databasePath = path.join(root, 'ward-round.sqlite');
+  if (!fs.lstatSync(databasePath).isFile()) throw new Error('联调数据库路径无效。');
+  const db = new DatabaseSync(databasePath, { readOnly: dryRun });
+  try {
+    const version = db.prepare('PRAGMA data_version');
+    const dataVersion = version.get().data_version;
+    const row = db.prepare('SELECT value FROM app_state WHERE key = ?').get(stateKey);
+    if (!row) throw new Error('联调库尚未初始化。');
+    const state = JSON.parse(row.value);
+    const accounts = db.prepare(`SELECT u.id, u.name, u.role, u.active,
+      length(c.salt) AS saltLength, length(c.password_hash) AS hashLength
+      FROM app_users u LEFT JOIN app_credentials c ON u.id = c.user_id`).all();
+    const hasPassword = account => account?.saltLength === 16 && account?.hashLength === 32;
+    const missing = keepUsers.filter(user => !hasPassword(accounts.find(account => account.id === user.id)));
+    if (missing.length) throw new Error('以下保留账号缺失或没有密码，清理已停止：' + missing.map(user => user.id).join('、'));
+    for (const user of keepUsers) {
+      if (!state.departments.some(item => item.id === user.deptId && item.active !== false)) {
+        throw new Error('保留账号的目标科室不存在或已停用，清理已停止：' + user.deptId);
+      }
     }
-    for (const id of removeIds) {
-      db.prepare('DELETE FROM app_credentials WHERE user_id = ?').run(id);
-      db.prepare('DELETE FROM app_users WHERE id = ?').run(id);
+    const admin = accounts.find(account => account.role === 'admin' && account.active && hasPassword(account));
+    if (!admin) throw new Error('没有可用的管理员账号，无法创建清理前备份。');
+    const removeIds = accounts.filter(user => !keepIds.has(user.id)).map(user => user.id);
+    const mediaFiles = db.prepare('SELECT file_name FROM attachments').all().map(item => item.file_name);
+    const tables = ['app_audit', 'app_sessions', 'attachments', 'app_late_grants'];
+    if (db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'upload_receipts'").get()) tables.push('upload_receipts');
+    log('将清空排班、任务、上报和提醒队列，清理', mediaFiles.length, '个已登记附件。');
+    log('保留账号：', [...keepIds].join('、'), '；删除账号：', removeIds.join('、') || '无');
+    if (dryRun) return { dryRun, removeIds, mediaCount: mediaFiles.length };
+    if (db.prepare('PRAGMA integrity_check').get().integrity_check !== 'ok') throw new Error('数据库完整性检查失败。');
+
+    const backups = createBackups({ db, directory: root, authorize: () => admin });
+    let backup;
+    try { backup = backups.create(admin); } finally { backups.close(); }
+    log('已创建完整备份（含附件）：', path.join(root, 'backups', backup.id + '.json.gz'));
+
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      if (version.get().data_version !== dataVersion) throw new Error('数据库仍有其他进程写入。请停服务后重试。');
+      const updateAccount = db.prepare('UPDATE app_users SET name = ?, dept_id = ?, role = ?, active = 1 WHERE id = ?');
+      for (const user of keepUsers) updateAccount.run(user.name, user.deptId, user.role, user.id);
+      for (const table of tables) db.exec('DELETE FROM ' + table);
+      for (const id of removeIds) {
+        db.prepare('DELETE FROM app_credentials WHERE user_id = ?').run(id);
+        db.prepare('DELETE FROM app_users WHERE id = ?').run(id);
+      }
+      state.rules = [];
+      state.tasks = [];
+      state.records = [];
+      state.notificationJobs = [];
+      delete state.notificationQueueInfo;
+      state.users = keepUsers.map(user => ({ ...user }));
+      state.teachers = keepUsers.filter(user => user.role === 'staff')
+        .map(({ id, name, deptId, active }) => ({ id, name, deptId, active }));
+      if (state.userApplications) state.userApplications = Object.fromEntries(Object.entries(state.userApplications)
+        .filter(([id]) => keepIds.has(id)));
+      db.prepare('UPDATE app_state SET value = ? WHERE key = ?').run(JSON.stringify(state), stateKey);
+      db.exec('COMMIT');
+    } catch (error) {
+      if (db.isTransaction) db.exec('ROLLBACK');
+      throw error;
     }
-    for (const t of tables) db.exec('DELETE FROM ' + t);
-    db.exec('COMMIT');
 
-    for (const f of mediaFiles) fs.unlinkSync(path.join(attachmentsDir, f));
-    for (const d of uploadDirs) fs.rmSync(path.join(uploadsDir, d), { recursive: true, force: true });
-  }
-
-  const integrity = db.prepare('PRAGMA integrity_check').get().integrity_check;
-  log('数据库完整性:', integrity);
-  log('最终账号:', db.prepare('SELECT id FROM app_users ORDER BY id').all().map((r) => r.id).join(', '));
-  db.close();
-  log(dryRun ? '=== DRY RUN 结束，未做任何改动 ===' : '=== 清理完成 ===');
+    const warnings = [];
+    const attachments = path.join(root, 'attachments');
+    for (const file of mediaFiles) {
+      try {
+        if (!/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}\.media$/i.test(file)) throw new Error('附件文件名无效。');
+        const target = path.join(attachments, file);
+        if (fs.realpathSync(attachments) !== attachments || !fs.lstatSync(target).isFile()) throw new Error('附件存储路径已变化。');
+        fs.unlinkSync(target);
+      } catch (error) { warnings.push('附件文件清理失败 ' + file + '：' + error.message); }
+    }
+    const uploads = path.join(root, 'uploads');
+    if (fs.existsSync(uploads)) {
+      try { createUploads({ directory: uploads, save() {} }).invalidate(); }
+      catch (error) { warnings.push('上传临时目录清理失败：' + error.message); }
+    }
+    return { dryRun, backupId: backup.id, removeIds, mediaCount: mediaFiles.length, warnings };
+  } finally { db.close(); }
 }
 
-try {
-  main();
-} catch (err) {
-  console.error('清理失败:', err.message);
-  process.exitCode = 1;
+if (require.main === module) {
+  try {
+    const args = process.argv.slice(2);
+    if (args.some(arg => arg !== '--dry-run')) throw new Error('用法：node scripts/reset-to-clean.js [--dry-run]');
+    const result = resetToClean({ directory: path.resolve(__dirname, '..', '.ward-round-data'), dryRun: args.includes('--dry-run') });
+    if (result.dryRun) console.log('预览完成。');
+    else if (result.warnings.length) {
+      console.warn('数据库已清理，部分磁盘文件需要检查：\n' + result.warnings.join('\n'));
+      process.exitCode = 1;
+    } else console.log('清理完成。');
+  } catch (error) {
+    console.error('清理失败：' + error.message);
+    process.exitCode = 1;
+  }
 }
+
+module.exports = { resetToClean };

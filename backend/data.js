@@ -172,21 +172,42 @@ function createData({ databasePath, passwords, clock = () => new Date(), lateGra
       setValue.run('teaching-rounds-demo-v1', JSON.stringify(snapshot));
     }
 
-    // 教师名录以登录账号为准：只要有对应账号，姓名/科室/启用状态一律取账号的值，
-    // 保证账号管理页改动后名录自动同步。账号表里找不到的历史教师条目予以保留，
-    // 避免旧记录里的教师引用失效；教务管理员与联调账号不作为带教教师。
-    function deriveTeachers(users, existing = []) {
-      const derived = users
-        .filter((user) => user.role !== 'admin' && user.id !== 'phone')
-        .map((user) => ({ id: user.id, name: user.name, deptId: user.deptId, active: user.active !== false }));
-      const accountIds = new Set(users.map((user) => user.id));
-      const legacy = (existing || []).filter((teacher) => teacher && teacher.id && !accountIds.has(teacher.id));
-      return [...derived, ...legacy];
+    function saveHistoricalTeacherNames(snapshot) {
+      const names = new Map((snapshot.users || []).map(user => [user.id, user.name]));
+      for (const teacher of snapshot.teachers || []) names.set(teacher.id, teacher.name);
+      const referenced = new Set();
+      for (const record of snapshot.records || []) {
+        for (const version of [record, ...(record.revisions || []).map(revision => revision.previous)]) {
+          if (!version?.teacherId) continue;
+          referenced.add(version.teacherId);
+          if (!version.teacherName && names.has(version.teacherId)) version.teacherName = names.get(version.teacherId);
+        }
+      }
+      return referenced;
     }
 
     function syncUsers(snapshot) {
-      snapshot.users = allUsers.all().map(safeUser);
-      snapshot.teachers = deriveTeachers(snapshot.users, snapshot.teachers);
+      const referenced = saveHistoricalTeacherNames(snapshot);
+      const users = allUsers.all().map(safeUser);
+      // Existing records keep their own teacher name and department even if the account moves.
+      const current = users
+        .filter((user) => user.role !== 'admin' && user.id !== 'phone')
+        .map((user) => ({ id: user.id, name: user.name, deptId: user.deptId, active: user.active !== false }));
+      const currentIds = new Set(current.map(user => user.id));
+      const accountIds = new Set(users.map(user => user.id));
+      const seedAliases = new Map([['teacher-surgery', 'staff-surgery'], ['teacher-pediatrics', 'staff-pediatrics']]);
+      for (const teacher of snapshot.teachers || []) {
+        if (!teacher?.id || currentIds.has(teacher.id)) continue;
+        const matchingSeedAccount = current.find(item => item.id === seedAliases.get(teacher.id)
+          && item.name === teacher.name && item.deptId === teacher.deptId);
+        if (accountIds.has(teacher.id) || matchingSeedAccount) {
+          if (referenced.has(teacher.id)) current.push({ ...teacher, active: false });
+        } else {
+          current.push(teacher);
+        }
+      }
+      snapshot.users = users;
+      snapshot.teachers = current;
       writeSnapshot(snapshot);
     }
 
@@ -339,8 +360,10 @@ function createData({ databasePath, passwords, clock = () => new Date(), lateGra
       return transaction(() => {
         const user = userFor(actor, store.read());
         store.ensureTasks(start, end);
+        const snapshot = store.read();
+        saveHistoricalTeacherNames(snapshot);
         const { departments, users, teachers, activityTypes, rules, tasks, records, activityPlans = [], applications = defaultApplications(), userApplications = {},
-          reminderRules = [], notificationJobs = [], notificationQueueInfo = null } = store.read();
+          reminderRules = [], notificationJobs = [], notificationQueueInfo = null } = snapshot;
         const lateGrants = grantRows();
         const asOf = new Date(time()).toISOString();
         if (user.role === 'admin') {
@@ -501,7 +524,7 @@ function createData({ databasePath, passwords, clock = () => new Date(), lateGra
     function recordSummary(record) {
       return {
         id: record.id, type: record.type, deptId: record.deptId, taskId: record.taskId,
-        date: record.date, teacherId: record.teacherId, topic: record.topic,
+        date: record.date, teacherId: record.teacherId, teacherName: record.teacherName, topic: record.topic,
         activityTypeId: record.activityTypeId, participants: record.participants,
         attachmentIds: record.attachments.map((item) => item.id),
         submittedAt: record.submittedAt, completion: record.completion,
@@ -545,9 +568,13 @@ function createData({ databasePath, passwords, clock = () => new Date(), lateGra
         next.topic = next.topic.trim();
         if (typeof next.notes !== 'string' || next.notes.length > 2000) fail(400, '活动说明须为 2000 字以内的文字。');
         next.notes = next.notes.trim();
-        if (!snapshot.teachers.some((teacher) => teacher.id === next.teacherId && teacher.deptId === record.deptId && (teacher.active !== false || next.teacherId === record.teacherId))) {
-          fail(400, '请选择本科室的带教教师。');
-        }
+        const originalTeacherName = record.teacherName || RoundStore.recordTeacherName(snapshot, record)
+          || snapshot.users.find(item => item.id === record.teacherId)?.name;
+        if (next.teacherId !== record.teacherId) {
+          const teacher = snapshot.teachers.find(item => item.id === next.teacherId && item.deptId === record.deptId && item.active !== false);
+          if (!teacher) fail(400, '请选择本科室的带教教师。');
+          next.teacherName = teacher.name;
+        } else if (originalTeacherName) next.teacherName = originalTeacherName;
         if (!Number.isFinite(dateValue(next.date)) || next.date > RoundStore.today(time())) {
           fail(400, '请选择有效的活动日期，日期不能晚于今天。');
         }
@@ -581,6 +608,7 @@ function createData({ databasePath, passwords, clock = () => new Date(), lateGra
           next.attachments = canonicalAttachments(fields.attachments, user, resolveAttachments, { recordId: id, record, state: snapshot });
         }
         const before = Object.fromEntries(editable.map((key) => [key, record[key]]));
+        if (originalTeacherName) before.teacherName = originalTeacherName;
         const revision = { id: randomUUID(), actorId: user.id, at: new Date(time()).toISOString(), reason, previous: before };
         next.week = RoundStore.weekStart(next.date);
         next.revisions = [...(record.revisions || []), revision];

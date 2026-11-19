@@ -41,7 +41,7 @@
     }
     if ((type && type !== 'all' && !types.has(type))
       || (deptId && !state.departments.some(item => item.id === deptId))
-      || (teacherId && !state.teachers.some(item => item.id === teacherId && (!deptId || item.deptId === deptId)))
+      || (teacherId && !RoundStore.recordTeacherOptions(state, deptId).some(item => item.id === teacherId))
       || (activityTypeId && (!state.activityTypes.some(item => item.id === activityTypeId)
         || (type && type !== 'all' && type !== 'other')))) {
       error('所选条件不在当前可查看范围内。');

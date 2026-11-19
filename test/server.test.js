@@ -127,13 +127,13 @@ test('新建具名账号、修订撤销及审计可通过接口验收', async t 
   await person.login(user.id, 'new-person-password');
   await stranger.login('staff-surgery');
   const reportResponse = await person.request('POST', '/api/records', {
-    type: 'non-teaching', date: '2026-11-18', teacherId: 'teacher-pediatrics',
+    type: 'non-teaching', date: '2026-11-18', teacherId: 'staff-pediatrics',
     topic: '原始记录', requestId: 'record-edit-test'
   });
   assert.equal(reportResponse.status, 200);
   const record = await reportResponse.json();
   const changed = await person.request('PATCH', '/api/records/' + record.id, {
-    topic: '订正后的主题', teacherId: 'teacher-pediatrics', reason: '订正主题'
+    topic: '订正后的主题', teacherId: 'staff-pediatrics', reason: '订正主题'
   });
   assert.equal(changed.status, 200);
   const revision = await changed.json();
@@ -168,7 +168,7 @@ test('范围快照、分页和深链使用同一权限范围', async t => {
   const items = [];
   for (const [date, topic] of [['2026-11-17', '昨日记录'], ['2026-11-18', '今日记录']]) {
     const result = await staff.request('POST', '/api/records', {
-      type: 'non-teaching', date, teacherId: 'teacher-pediatrics', topic, requestId: 'page-' + date
+      type: 'non-teaching', date, teacherId: 'staff-pediatrics', topic, requestId: 'page-' + date
     });
     assert.equal(result.status, 200);
     items.push(await result.json());

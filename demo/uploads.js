@@ -196,9 +196,11 @@
       size: blob.size,
       sha256: sha,
       deptId: options.deptId ?? user.deptId,
+      ...(options.recordId === undefined ? {} : { recordId: options.recordId }),
       ...(options.teacherId === undefined ? {} : { teacherId: options.teacherId })
     };
-    const key = cachePrefix + JSON.stringify([user.id, meta.name, meta.type, meta.size, sha, meta.deptId, meta.teacherId || '']);
+    const key = cachePrefix + JSON.stringify([user.id, meta.name, meta.type, meta.size, sha, meta.deptId,
+      meta.teacherId || '', ...(meta.recordId ? [meta.recordId] : [])]);
     if (inFlight.has(key)) return inFlight.get(key);
     const pending = upload(blob, meta, key, options.onProgress);
     inFlight.set(key, pending);

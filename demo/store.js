@@ -46,6 +46,35 @@
     return new Date(date + 'T00:00:00Z').getUTCDay();
   }
 
+  function recordTeacherName(state, record) {
+    return record.teacherName || (state.teachers || []).find(item => item.id === record.teacherId)?.name || '';
+  }
+
+  function recordTeacherOptions(state, deptId) {
+    const options = new Map((state.teachers || []).filter(item => !deptId || item.deptId === deptId)
+      .map(item => [item.id, item]));
+    const departments = new Set((state.departments || []).map(item => item.id));
+    for (const record of state.records || []) {
+      if (record.voidedAt || !departments.has(record.deptId) || (deptId && record.deptId !== deptId)
+        || !record.teacherId || options.has(record.teacherId)) continue;
+      options.set(record.teacherId, { id: record.teacherId, name: recordTeacherName(state, record) || record.teacherId,
+        deptId: record.deptId, active: false });
+    }
+    return [...options.values()];
+  }
+
+  function activityPlanProgress(plans, records) {
+    let target = 0;
+    let completed = 0;
+    for (const plan of plans) {
+      if (!(Number(plan.target) > 0)) continue;
+      target += Number(plan.target);
+      completed += records.filter(record => record.activityTypeId === plan.activityTypeId
+        && record.date >= plan.from && record.date <= plan.to).length;
+    }
+    return { target, completed };
+  }
+
   function weekStart(date) {
     return addDays(date, -((weekday(date) + 6) % 7));
   }
@@ -388,6 +417,7 @@
         date: activityDate,
         week: weekStart(activityDate),
         teacherId: teacher.id,
+        teacherName: teacher.name,
         userId: actor.id,
         topic,
         activityTypeId: input.type === 'other' ? input.activityTypeId : null,
@@ -448,6 +478,9 @@
     labels,
     types: Object.freeze(Object.keys(labels)),
     statusInfo,
+    recordTeacherName,
+    recordTeacherOptions,
+    activityPlanProgress,
     validateAttachments
   };
   root.RoundStore = api;

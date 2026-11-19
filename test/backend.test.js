@@ -85,7 +85,7 @@ test('教务排班、科室上报、统计数据共享及重启恢复', async t 
   assert.ok(task);
 
   const upload = await staff.send('POST', '/api/attachments', {
-    bytes: png, headers: { 'Content-Type': 'image/png', 'X-Filename': encodeURIComponent('附图.png'), 'X-Teacher-Id': 'teacher-pediatrics' }
+    bytes: png, headers: { 'Content-Type': 'image/png', 'X-Filename': encodeURIComponent('附图.png'), 'X-Teacher-Id': 'staff-pediatrics' }
   });
   assert.equal(upload.status, 201);
   const attachment = await upload.json();
@@ -98,7 +98,7 @@ test('教务排班、科室上报、统计数据共享及重启恢复', async t 
     type: 'teaching',
     taskId: task.id,
     date: day,
-    teacherId: 'teacher-pediatrics',
+    teacherId: 'staff-pediatrics',
     topic: '儿科查房联调记录',
     requestId: 'pediatrics-2026-11-17',
     attachments: [{ id: attachment.id }]

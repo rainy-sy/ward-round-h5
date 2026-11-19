@@ -175,6 +175,9 @@ function createUploads({ directory, save, clock = () => Date.now() }) {
     if (input.teacherId !== undefined && (typeof input.teacherId !== 'string' || input.teacherId.length > 200)) {
       fail(400, '带教教师信息无效。');
     }
+    if (input.recordId !== undefined && (typeof input.recordId !== 'string' || !input.recordId || input.recordId.length > 200)) {
+      fail(400, '更正记录编号无效。');
+    }
     sweepExpired();
     const id = randomUUID();
     const folder = sessionDirectory(id);
@@ -183,6 +186,7 @@ function createUploads({ directory, save, clock = () => Date.now() }) {
       id, ownerId: actor.id, partCount: Math.ceil(input.size / partSize),
       expiresAt: new Date(now() + lifetime).toISOString(),
       meta: { name, type, size: input.size, sha256: input.sha256.toLowerCase(), deptId,
+        ...(input.recordId === undefined ? {} : { recordId: input.recordId }),
         ...(input.teacherId === undefined ? {} : { teacherId: input.teacherId }) }
     };
     try { atomicJson(path.join(folder, 'session.json'), session); } catch (error) {

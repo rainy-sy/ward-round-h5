@@ -1,6 +1,6 @@
 'use strict';
 
-const { createHash, randomUUID } = require('node:crypto');
+const { randomUUID } = require('node:crypto');
 const RoundStore = require('../demo/store');
 
 const queueLimit = 5000;
@@ -160,7 +160,7 @@ function createReminders({
           cancelled++;
         }
       }
-      const seen = new Set(state.notificationJobs.map(jobKey));
+      const seen = new Set(state.notificationJobs.filter(job => job.status !== 'cancelled').map(jobKey));
       const todayJobs = state.notificationJobs.filter((job) => job.reminderDate === today);
       let created = 0;
       let skipped = 0;
@@ -180,7 +180,7 @@ function createReminders({
             }
             seen.add(key);
             todayJobs.push({
-              id: 'notification-' + createHash('sha256').update(key).digest('hex'),
+              id: 'notification-' + randomUUID(),
               ...fields, deptId: task.deptId, type: task.type,
               scheduledAt: new Date(Date.parse(date + 'T' + rule.at + ':00+08:00')).toISOString(),
               createdAt: checkedAt, status: 'pending', channelStatus: 'unconfigured', reason: channelReason

@@ -137,7 +137,7 @@
     });
   }
 
-  async function uploadRemote(records, isClosed, deptId, teacherId, onProgress) {
+  async function uploadRemote(records, isClosed, { deptId, teacherId, recordId, onProgress }) {
     const uploaded = [];
     try {
       for (const record of records) {
@@ -148,10 +148,11 @@
         };
         if (record.duration !== undefined) headers["X-Video-Duration"] = String(record.duration);
         if (deptId) headers["X-Department-Id"] = deptId;
+        if (recordId) headers["X-Record-Id"] = recordId;
         const teacher = typeof teacherId === "function" ? teacherId() : teacherId;
         if (teacher) headers["X-Teacher-Id"] = teacher;
         if (globalThis.RoundUploads) {
-          const attachment = await RoundUploads.send(record.blob, { name: record.name, type: record.type, deptId, teacherId: teacher, onProgress });
+          const attachment = await RoundUploads.send(record.blob, { name: record.name, type: record.type, deptId, teacherId: teacher, recordId, onProgress });
           uploaded.push(attachment);
           continue;
         }
@@ -293,7 +294,7 @@
     return "无法启动录音，可添加已有音频。";
   }
 
-  function create(host, { onChange, watermark, remote = false, deptId, teacherId } = {}) {
+  function create(host, { onChange, watermark, remote = false, deptId, teacherId, recordId } = {}) {
     const panel = element("div", "media-editor field");
     const hint = element("p", "muted media-hint");
     hint.textContent = HINT_TEXT;
@@ -463,9 +464,9 @@
           }
           if (destroyed) throw new Error("表单已关闭，附件保存取消。");
           if (!records.length) return [];
-          if (remote) return await uploadRemote(records, () => destroyed, deptId, teacherId, progress => {
+          if (remote) return await uploadRemote(records, () => destroyed, { deptId, teacherId, recordId, onProgress: progress => {
             if (!destroyed) feedback.textContent = progress.phase === 'saving' ? '上传完成，正在校验并保存材料…' : `当前文件 ${progress.percent}%${progress.resumed ? '，继续上传未完成部分' : ''}`;
-          });
+          } });
           await accessStore("readwrite", (store) => records.forEach((entry) => store.put(entry)));
           const attachments = records.map(({ blob, ...metadata }) => metadata);
           if (destroyed) {

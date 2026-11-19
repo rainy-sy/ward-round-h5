@@ -133,6 +133,45 @@ test('带教教师名录由账号派生，账号增删改自动同步', (t) => {
   assert.equal(restarted.read().teachers.find((item) => item.id === created.id)?.active, false);
 });
 
+test('调科改名及升任管理员保留历史教师，原科室仍能筛选和更正', (t) => {
+  const { data, admin, staff } = fixture(t);
+  const teacher = data.saveUser(admin, { username: 'teacher-history', name: '原带教姓名', deptId: staff.deptId,
+    role: 'staff', password: 'test-history-teacher' });
+  const saved = data.submit(staff, { type: 'non-teaching', date: '2026-11-17', topic: '历史记录', teacherId: teacher.id });
+  assert.equal(saved.teacherName, teacher.name);
+  data.saveUser(admin, { ...teacher, name: '调科后姓名', deptId: 'surgery' });
+  const ownState = data.state(staff);
+  assert.ok(!ownState.teachers.some(item => item.id === teacher.id));
+  assert.equal(RoundStore.recordTeacherOptions(ownState, staff.deptId).find(item => item.id === teacher.id).name, teacher.name);
+  const edited = data.updateRecord(admin, saved.id, { topic: '调科后只更正标题', teacherId: teacher.id, reason: '核对历史教师' });
+  assert.equal(edited.teacherName, teacher.name);
+  assert.equal(edited.revisions[0].previous.teacherName, teacher.name);
+  assert.throws(() => data.submit(staff, { ...saved, deptId: staff.deptId, teacherId: teacher.id }), /启用的带教教师/);
+
+  data.saveUser(admin, { ...teacher, name: '调科后姓名', deptId: 'surgery', role: 'admin' });
+  const corrected = data.updateRecord(staff, saved.id, { topic: '升任后更正标题', reason: '留存原教师' });
+  assert.equal(corrected.teacherName, teacher.name);
+  assert.equal(data.read().teachers.find(item => item.id === teacher.id)?.active, false);
+  const assigned = data.updateRecord(staff, saved.id, { teacherId: staff.id, reason: '更正教师选择' });
+  assert.equal(assigned.teacherName, staff.name);
+  assert.equal(assigned.revisions.at(-1).previous.teacherName, teacher.name);
+});
+
+test('新库合并同一科室的种子教师别名，旧记录保留名称', (t) => {
+  const f = fixture(t);
+  assert.equal(f.data.read().teachers.filter(item => item.deptId === 'surgery' && item.name === '周老师').length, 1);
+  const snapshot = f.data.read();
+  snapshot.teachers.push({ id: 'teacher-surgery', name: '周老师', deptId: 'surgery' });
+  const old = f.data.submit(f.other, { type: 'non-teaching', date: '2026-11-17', topic: '旧记录', teacherId: 'staff-surgery' });
+  delete old.teacherName;
+  snapshot.records.push({ ...old, teacherId: 'teacher-surgery' });
+  f.data.db.prepare('UPDATE app_state SET value = ? WHERE key = ?').run(JSON.stringify(snapshot), 'teaching-rounds-demo-v1');
+  f.close(f.data);
+  const reopened = f.open();
+  assert.equal(reopened.read().teachers.find(item => item.id === 'teacher-surgery').active, false);
+  assert.equal(reopened.read().records[0].teacherName, '周老师');
+});
+
 test('检查持久化默认口令不创建会话，停用账号不影响网络准入', (t) => {
   const { data, admin, staff } = fixture(t);
   assert.equal(data.hasDefaultCredentials(), false);

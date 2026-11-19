@@ -199,16 +199,20 @@
       return '<details><summary>' + app.escape(when(revision.at)) + ' · '
         + app.escape(name(state.users, revision.actorId)) + '</summary><p>原因 ' + app.escape(revision.reason)
         + '</p><dl class="record-facts">'
-        + [['更正前主题', old.topic], ['带教教师', name(state.teachers, old.teacherId)], ['活动日期', old.date],
+          + [['更正前主题', old.topic], ['带教教师', RoundStore.recordTeacherName(state, old) || '—'], ['活动日期', old.date],
           ['活动说明', old.notes || '—'], ['参与人员', old.participants || '—'],
           ['附件', (old.attachments || []).map(item => item.name).join('、') || '无']]
           .map(([label, value]) => '<div><dt>' + app.escape(label) + '</dt><dd>' + app.escape(value) + '</dd></div>').join('')
-        + '</dl></details>';
+        + '</dl>' + (app.remote && old.attachments?.length ? '<ul class="flow-list">' + old.attachments.map(item =>
+          '<li><a class="btn secondary" href="/api/attachments/' + app.escape(encodeURIComponent(item.id))
+          + '" download="' + app.escape(item.name) + '">下载旧附件：' + app.escape(item.name) + '</a></li>').join('') + '</ul>' : '')
+        + '</details>';
     }).join('') + '</div></section>';
   }
 
   function renderRecordEdit(host, record, state, app) {
-    const teachers = state.teachers.filter(teacher => teacher.deptId === record.deptId);
+    const teachers = state.teachers.filter(teacher => teacher.deptId === record.deptId && teacher.active !== false && teacher.id !== record.teacherId);
+    if (record.teacherId) teachers.unshift({ id: record.teacherId, name: RoundStore.recordTeacherName(state, record) || '原带教教师' });
     const planned = record.type === 'teaching' && record.taskId;
     const actor = app.actor();
     host.innerHTML = screen(app, '更正上报记录', '填写更正原因。保存后可在详情查看更正历史。', '记录详情')
@@ -237,7 +241,7 @@
     let saving = false;
     let mediaBusy = false;
     const updateButton = () => { submit.disabled = saving || mediaBusy; };
-    const mediaOptions = { remote: app.remote, deptId: record.deptId };
+    const mediaOptions = { remote: app.remote, deptId: record.deptId, recordId: record.id };
     const editor = RoundMedia.create(form.querySelector('#edit-media'), {
       ...mediaOptions,
       teacherId: () => form.elements.teacherId.value,
@@ -301,7 +305,7 @@
     const facts = [
       ['科室', name(state.departments, record.deptId)],
       ['活动日期', record.date],
-      ['带教教师', name(state.teachers, record.teacherId)],
+      ['带教教师', RoundStore.recordTeacherName(state, record) || '—'],
       ['上报人', name(state.users, record.userId)],
       ['提交时间', when(record.submittedAt)],
       ...(record.type === 'other' ? [
@@ -425,7 +429,7 @@
   function reportRow(app, record, state) {
     return '<li><button class="flow-row-link" type="button" data-record="' + app.escape(record.id)
       + '"><span><strong>' + app.escape(record.topic) + '</strong><small>'
-      + app.escape(record.date + ' · ' + name(state.teachers, record.teacherId)) + '</small>'
+      + app.escape(record.date + ' · ' + (RoundStore.recordTeacherName(state, record) || '—')) + '</small>'
       + (record.memo?.text || record.memo?.transcript ? '<small>' + app.escape((record.memo.text || record.memo.transcript).slice(0, 100)) + '</small>' : '') + '</span><span>›</span></button></li>';
   }
 
@@ -447,7 +451,8 @@
     const departments = state.departments.filter(item => actor.role === 'admin' || item.id === actor.deptId);
     const active = departments.find(item => item.id === params.deptId);
     const selected = active ? [active] : departments;
-    const teacher = state.teachers.find(item => item.id === params.teacherId && (!active || item.deptId === active.id));
+    const teachers = RoundStore.recordTeacherOptions(state, active?.id);
+    const teacher = teachers.find(item => item.id === params.teacherId);
     const activity = state.activityTypes.find(item => item.id === params.activityTypeId);
     const taskMetrics = scheduled.has(type) && !teacher;
     const asOf = state.asOf || new Date().toISOString();
@@ -470,9 +475,7 @@
       const ended = tasks.filter(expired);
       const plans = type === 'other' && !teacher ? (state.activityPlans || []).filter(plan => plan.active !== false && plan.deptId === department.id
         && plan.from >= from && plan.to <= to && (!activity || plan.activityTypeId === activity.id)) : [];
-      const planTarget = plans.reduce((sum, plan) => sum + plan.target, 0);
-      const planDone = plans.reduce((sum, plan) => sum + records.filter(record => record.activityTypeId === plan.activityTypeId
-        && record.date >= plan.from && record.date <= plan.to).length, 0);
+      const { target: planTarget, completed: planDone } = RoundStore.activityPlanProgress(plans, records);
       return {
         department, records, tasks, total: tasks.length,
         done: tasks.filter(done).length,
@@ -540,14 +543,14 @@
       + '<label class="field"><span>结束日期</span><input type="date" name="to" value="' + to + '" required></label>'
       + '<label class="field"><span>科室</span><select name="deptId"><option value="">全部可查看科室</option>' + optionList(app, departments) + '</select></label>'
       + '<label class="field"><span>记录教师</span><select name="teacherId"><option value="">全部教师</option>'
-      + optionList(app, state.teachers.filter(item => !active || item.deptId === active.id)) + '</select></label>'
+      + optionList(app, teachers) + '</select></label>'
       + (type === 'other' ? '<label class="field"><span>活动类型</span><select name="activityTypeId"><option value="">全部类型</option>'
         + optionList(app, state.activityTypes) + '</select></label>' : '')
       + '</div><button class="btn secondary" type="submit">查询</button><p class="flow-error" role="alert" hidden></p></form>'
       + '<p class="muted">统计截至 ' + app.escape(when(asOf)) + (app.remote ? '（服务器时间）' : '（浏览器时间）') + '</p>'
       + (app.remote ? '<div class="form-actions"><a class="btn secondary" href="' + app.escape(RoundInsights.exportLink(nextParams)) + '">导出 Excel</a></div>' : '')
       + (teacher ? '<p class="filter-note">教师条件筛选实际记录。排班未分配到教师，当前视图仅统计记录数。</p>' : '')
-      + (type === 'other' ? '<p class="muted">计划指标仅计算被查询日期完整覆盖的启用计划。计划内完成按该科室、类型及计划起止日期计数；未设计划或只查询部分计划日期时不计算该项达成率。</p>' : '')
+      + (type === 'other' ? '<p class="muted">计划指标计算查询范围完整覆盖且目标大于 0 的启用计划。计划内完成按该科室、类型及计划起止日期计数。</p>' : '')
       + '<div class="flow-metrics">' + metrics.map(([label, value]) => '<div class="card flow-metric"><strong>'
         + value + '</strong><span>' + label + '</span></div>').join('') + '</div>'
       + (taskMetrics ? '<section class="card"><h2>统计口径</h2><p class="muted">整周期进度为已完成（含补报）÷所选周期全部应做任务。已到期完成率仅计算截至统计时点已结束提交窗口的任务，含常规补报期。'

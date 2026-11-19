@@ -121,7 +121,7 @@
         : type ? `<span class="pill violet">${app.escape(type.name)}</span>` : '';
     const detail = [
       nameOf(state.departments, record.deptId),
-      nameOf(state.teachers, record.teacherId, '教师未填'),
+      app.escape(RoundStore.recordTeacherName(state, record) || '教师未填'),
       showDate ? app.escape(app.fmtDate(record.date)) : ''
     ].filter(Boolean).join(' · ');
     return `<button type="button" class="record-link" data-action="record" data-value="${app.escape(record.id)}">
@@ -248,8 +248,8 @@
     app.store.ensureTasks(start, end);
     const state = app.state();
     const department = state.departments.find(item => item.id === params.deptId)?.id || '';
-    const teacher = state.teachers.find(item => item.id === params.teacherId && (!department || item.deptId === department))?.id || '';
-    const teachers = state.teachers.filter(item => !department || item.deptId === department);
+    const teachers = RoundStore.recordTeacherOptions(state, department);
+    const teacher = teachers.find(item => item.id === params.teacherId)?.id || '';
     const tasks = state.tasks.filter(task => task.type === view && (!department || task.deptId === department) &&
       (weekly ? task.week === start : task.date >= start && task.date <= end));
     const listDate = weekly ? tasks : tasks.filter(task => task.date === selected);

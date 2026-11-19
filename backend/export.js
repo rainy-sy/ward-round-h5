@@ -64,7 +64,7 @@ function selectRecords(options) {
   if (deptId && !state.departments.some(item => item.id === deptId)) {
     fail(400, 'EXPORT_DEPARTMENT_INVALID', '所选科室不在当前可导出范围内。');
   }
-  if (teacherId && !state.teachers?.some(item => item.id === teacherId && (!deptId || item.deptId === deptId))) {
+  if (teacherId && !RoundStore.recordTeacherOptions(state, deptId).some(item => item.id === teacherId)) {
     fail(400, 'EXPORT_TEACHER_INVALID', '所选教师不在当前科室范围内。');
   }
   if (activityTypeId && (!state.activityTypes?.some(item => item.id === activityTypeId) || (type && type !== 'other'))) {
@@ -180,6 +180,7 @@ function summaryRows(options, records, instant) {
   }, () => new Date(timestamp));
   const rate = (done, total) => total ? Math.round(done / total * 100) + '%' : '—';
   const scoped = [];
+  const selectedTeachers = teacherId ? RoundStore.recordTeacherOptions(state, deptId) : [];
   for (const department of departments) {
     for (const activity of types) {
       const selected = records.filter(record => record.deptId === department.id && record.type === activity);
@@ -195,9 +196,7 @@ function summaryRows(options, records, instant) {
         plan.active !== false && plan.deptId === department.id && validDate(plan.from) && validDate(plan.to)
         && (!from || plan.from >= from) && (!to || plan.to <= to)
         && (!activityTypeId || plan.activityTypeId === activityTypeId)) : [];
-      const planTarget = plans.reduce((sum, plan) => sum + Number(plan.target), 0);
-      const planDone = plans.reduce((sum, plan) => sum + selected.filter(record =>
-        record.activityTypeId === plan.activityTypeId && record.date >= plan.from && record.date <= plan.to).length, 0);
+      const { target: planTarget, completed: planDone } = RoundStore.activityPlanProgress(plans, selected);
       const row = {
         department, activity, count: selected.length, total: tasks.length,
         done: tasks.filter(done).length,
@@ -215,7 +214,7 @@ function summaryRows(options, records, instant) {
       const planValues = activity === 'other' && !teacherId && planTarget
         ? [planTarget, planDone, rate(planDone, planTarget)] : Array(3).fill('');
       row.cells = [department.name, labels[activity], row.count,
-        from || '', to || '', teacherId ? named(state.teachers, teacherId) : '全部',
+        from || '', to || '', teacherId ? named(selectedTeachers, teacherId) : '全部',
         activityTypeId ? named(state.activityTypes, activityTypeId) : '全部', chinaTime(instant),
         ...taskValues, ...planValues];
       scoped.push(row);
@@ -249,7 +248,7 @@ function buildWorkbook(options) {
   const detail = [['记录编号', '活动日期', '科室', '带教教师', '教学活动', '活动类型', '主题', '参与人员',
     '上报人', '提交时间', '活动说明', '纪要状态', '原始转写', '纪要正文', '附件数', '计划任务编号']];
   for (const record of records) {
-    detail.push([record.id, record.date, named(state.departments, record.deptId), named(state.teachers, record.teacherId),
+    detail.push([record.id, record.date, named(state.departments, record.deptId), RoundStore.recordTeacherName(state, record) || record.teacherId || '',
       labels[record.type], record.type === 'other' ? named(state.activityTypes, record.activityTypeId) : '',
       record.topic, Array.isArray(record.participants) ? record.participants.join('、') : record.participants,
       named(state.users, record.userId), chinaTime(record.submittedAt), record.notes,
@@ -320,7 +319,7 @@ function buildRecordHtml({ record, state, baseUrl, attachmentLinks }) {
   }
   const facts = [
     ['记录编号', source.id], ['教学活动', labels[source.type] || source.type], ['活动日期', source.date],
-    ['科室', named(state.departments, source.deptId)], ['带教教师', named(state.teachers, source.teacherId)],
+    ['科室', named(state.departments, source.deptId)], ['带教教师', RoundStore.recordTeacherName(state, source) || source.teacherId || ''],
     ['上报人', named(state.users, source.userId)], ['提交时间', chinaTime(source.submittedAt)],
     ['状态', source.voidedAt ? '已撤销' : source.completion === 'late' ? '补报完成' : '已上报'],
     ['参与人员', Array.isArray(source.participants) ? source.participants.join('、') : source.participants],
@@ -392,7 +391,7 @@ function buildRecordArchive({ record, state, attachments }) {
     record: {
       ...source,
       departmentName: named(state.departments, source.deptId),
-      teacherName: named(state.teachers, source.teacherId),
+      teacherName: RoundStore.recordTeacherName(state, source) || source.teacherId || '',
       uploaderName: named(state.users, source.userId),
       activityTypeName: source.type === 'other' ? named(state.activityTypes, source.activityTypeId) : '',
     },

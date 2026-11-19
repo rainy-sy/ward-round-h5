@@ -221,10 +221,13 @@ function requestHandler(data, media, network) {
     const state = data.state(actor);
     if (!state.departments.some(item => item.id === deptId && item.active !== false)) throw fault(400, '请选择启用的附件所属科室。');
     if (actor.role !== 'admin' && actor.deptId !== deptId) throw fault(403, '当前账号不能上传其他科室的附件。');
+    const record = input.recordId && state.records.find(item => item.id === input.recordId && item.deptId === deptId && !item.voidedAt);
+    if (input.recordId && !record) throw fault(404, '找不到可更正的记录。');
     const teacher = state.teachers.find(item => item.id === input.teacherId && item.deptId === deptId && item.active !== false);
-    if (/^(image|video)\//.test(input.type) && !teacher) throw fault(400, '请先选择启用的带教教师再上传图片或视频。');
+    const teacherName = (record && record.teacherId === input.teacherId ? record.teacherName : '') || teacher?.name;
+    if (/^(image|video)\//.test(input.type) && !teacherName) throw fault(400, '请先选择有效的带教教师再上传图片或视频。');
     const moment = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', dateStyle: 'short', timeStyle: 'medium', hourCycle: 'h23' }).format(new Date());
-    return { ...input, deptId, watermark: teacher ? [teacher.name, moment, actor.name].join(' · ') : undefined };
+    return { ...input, deptId, watermark: teacherName ? [teacherName, moment, actor.name].join(' · ') : undefined };
   }
   const uploads = createUploads({ directory: path.join(network.dataDirectory, 'uploads'), save(actor, meta, bytes) {
     const receipt = data.db.prepare('SELECT metadata_json FROM upload_receipts WHERE upload_id=?').get(meta.uploadId);
@@ -464,7 +467,7 @@ function requestHandler(data, media, network) {
         const bytes = await readBytes(request, (type.startsWith('image/') ? 10 : 50) * megabyte);
         const duration = request.headers['x-video-duration'] === undefined ? undefined : Number(request.headers['x-video-duration']);
         return json(response, 201, media.save(actor, attachmentInput(actor, { name, type, bytes, duration,
-          deptId: request.headers['x-department-id'], teacherId: request.headers['x-teacher-id'] })));
+          deptId: request.headers['x-department-id'], teacherId: request.headers['x-teacher-id'], recordId: request.headers['x-record-id'] })));
       }
       const attachmentMatch = /^\/api\/attachments\/([^/]+)$/.exec(route);
       if (attachmentMatch && ['GET', 'HEAD', 'DELETE'].includes(method)) {
