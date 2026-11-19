@@ -328,6 +328,7 @@
       }
       if (input.type === 'teaching') {
         assert(input.unscheduled === true, '教学查房须从查房任务进入上报；当天无排班时请使用“无排班新建”。', 409, 'TASK_REQUIRED');
+        makeTasks(state, activityDate, activityDate);
         const scheduled = state.tasks.some((item) => item.type === 'teaching' && item.deptId === input.deptId
           && item.date === activityDate && item.active !== false && !item.cancelledAt);
         assert(!scheduled, '当天已有本科室教学查房排班，请从任务进入上报。', 409, 'SCHEDULED_TASK_EXISTS');

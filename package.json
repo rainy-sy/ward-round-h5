@@ -1,10 +1,10 @@
 {
   "name": "ward-round-h5",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "private": true,
   "description": "医院教学查房手机 H5 与共享后端",
   "engines": {
-    "node": ">=22.5 <25"
+    "node": ">=22.22 <23 || >=24 <25"
   },
   "scripts": {
     "start": "node server.js",

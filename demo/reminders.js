@@ -61,6 +61,38 @@
       .sort((first, second) => second.createdAt.localeCompare(first.createdAt)).slice(0, 100);
     const nameOf = (items, id, fallback) => items?.find((item) => item.id === id)?.name || fallback;
     root.append(element('p', 'muted', '当前尚未配置钉钉工作通知。规则检查只生成待接入提醒，队列中的条目尚未发送。'));
+    const scheduler = state.reminderScheduler;
+    const automatic = element('div', 'stack');
+    automatic.append(element('h3', '', '自动检查'));
+    if (scheduler) {
+      automatic.append(element('span', 'pill ' + (scheduler.enabled ? 'green' : 'gray'),
+        scheduler.enabled ? '自动检查已启用' : '自动检查已停用'));
+      if (scheduler.enabled) {
+        const interval = Number(scheduler.intervalMs);
+        const frequency = Number.isFinite(interval) && interval > 0
+          ? interval % 60000 === 0 ? '每 ' + (interval / 60000) + ' 分钟' : '每 ' + (interval / 1000) + ' 秒'
+          : '定期';
+        automatic.append(element('p', 'muted', '服务启动时检查一次，之后' + frequency + '检查规则并生成待接入提醒。'));
+      } else {
+        automatic.append(element('p', 'muted', '可使用下方按钮手动检查并生成待接入提醒。'));
+      }
+      if (scheduler.startedAt) automatic.append(element('p', 'muted', '本次服务启动于 ' + timeText(scheduler.startedAt)));
+      automatic.append(element('p', 'muted', scheduler.lastCheckedAt
+        ? '上次检查 ' + timeText(scheduler.lastCheckedAt) : '本次服务尚未完成自动检查。'));
+      if (scheduler.lastResult && Number.isFinite(scheduler.lastResult.created) && Number.isFinite(scheduler.lastResult.cancelled)) {
+        automatic.append(element('p', 'muted', '上次生成 ' + scheduler.lastResult.created + ' 条，取消 '
+          + scheduler.lastResult.cancelled + ' 条；通知通道仍待接入。'));
+      }
+      if (scheduler.lastError) {
+        const failure = element('p', 'flow-error', '最近自动检查失败，'
+          + (typeof scheduler.lastError === 'string' ? scheduler.lastError : scheduler.lastError.message || '请稍后重试。'));
+        failure.setAttribute('role', 'alert');
+        automatic.append(failure);
+      }
+    } else {
+      automatic.append(element('p', 'muted', '暂未获取自动检查状态，请刷新页面后查看。'));
+    }
+    root.append(automatic);
     const form = element('form', 'stack');
     const formTitle = element('h3', '', '新增提醒规则');
     const grid = element('div', 'field-grid');

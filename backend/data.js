@@ -412,7 +412,13 @@ function createData({ databasePath, passwords, clock = () => new Date(), lateGra
     const catalog = createCatalog({ read: store.read, write: writeSnapshot, adminWrite, userFor, auditEntry,
       revokeSessions: id => deleteUserSessions.run(id) });
 
-    const reminders = createReminders({ read: store.read, write: writeSnapshot, adminWrite, userFor, auditEntry });
+    const reminders = createReminders({
+      read: store.read, write: writeSnapshot, adminWrite, userFor, auditEntry, clock,
+      prepareTasks() {
+        const today = RoundStore.today(time());
+        store.ensureTasks(RoundStore.addDays(today, -7), RoundStore.addDays(today, 7));
+      }
+    });
 
     function saveUser(actor, input) {
       return adminWrite(actor, () => {
@@ -503,9 +509,9 @@ function createData({ databasePath, passwords, clock = () => new Date(), lateGra
 
     function updateRecord(actor, id, patch, resolveAttachments) {
       return transaction(() => {
-        const snapshot = store.read();
+        let snapshot = store.read();
         const user = userFor(actor);
-        const record = snapshot.records.find((item) => item.id === id);
+        let record = snapshot.records.find((item) => item.id === id);
         if (!record) fail(404, '找不到这条上报记录。');
         if (user.role !== 'admin' && record.deptId !== user.deptId) fail(403, '当前科室不能更正这条记录。');
         requireApplication(user, record.type);
@@ -531,6 +537,14 @@ function createData({ databasePath, passwords, clock = () => new Date(), lateGra
         }
         if (!Number.isFinite(dateValue(next.date)) || next.date > RoundStore.today(time())) {
           fail(400, '请选择有效的活动日期，日期不能晚于今天。');
+        }
+        if (record.type === 'teaching' && record.unscheduled === true && !record.taskId && next.date !== record.date) {
+          store.ensureTasks(next.date, next.date);
+          snapshot = store.read();
+          record = snapshot.records.find((item) => item.id === id);
+          const scheduled = snapshot.tasks.some(item => item.type === 'teaching' && item.deptId === record.deptId
+            && item.date === next.date && item.active !== false && !item.cancelledAt);
+          if (scheduled) fail(409, '当天已有本科室教学查房排班，不能将无排班记录改到此日期。');
         }
         const task = record.taskId ? snapshot.tasks.find((item) => item.id === record.taskId) : null;
         if (record.taskId && !task) fail(409, '原排班任务不可用，请联系教务管理员。');

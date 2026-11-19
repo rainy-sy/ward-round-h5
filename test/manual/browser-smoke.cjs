@@ -81,6 +81,8 @@ async function run() {
     'staff-medicine': randomBytes(20).toString('base64url')
   };
   const checks = [];
+  const clock = () => new Date('2026-11-18T12:00:00+08:00');
+  const expectedHttpFailures = [];
   let server;
   let browser;
   let connection;
@@ -125,7 +127,8 @@ async function run() {
   };
 
   try {
-    server = await startServer({ port: 0, dataDirectory: path.join(directory, 'data'), passwords });
+    server = await startServer({ port: 0, dataDirectory: path.join(directory, 'data'), passwords,
+      clock, reminderIntervalMs: 1000 });
     const origin = 'http://127.0.0.1:' + server.address().port;
     browser = spawn(executable, [
       '--headless=new', '--remote-debugging-port=0', '--user-data-dir=' + profile,
@@ -156,6 +159,34 @@ async function run() {
     checks.push('Five admin sections and backup mounted');
     await mobile('Admin settings');
 
+    const scheduler = await evaluate('fetch("/api/state").then(response=>response.json()).then(state=>state.reminderScheduler)');
+    assert.equal(scheduler.enabled, true);
+    assert.ok(Number.isFinite(Date.parse(scheduler.lastCheckedAt)), 'Startup automatic check must finish');
+    const reminderSelector = '[data-reminder-extension] form';
+    await fill(reminderSelector, { type: 'teaching', deptId: 'medicine', at: '00:01', offsetDays: 0, enabled: true });
+    await submit(reminderSelector);
+    await until(() => evaluate('fetch("/api/state").then(response=>response.json()).then(state=>'
+      + 'state.notificationJobs.some(job=>job.type==="teaching"&&job.deptId==="medicine"&&job.status==="pending"))'),
+    'Automatic check did not generate an unsent reminder');
+    await route('settings?qa=automatic-reminders');
+    await until(() => evaluate('document.querySelector("[data-reminder-extension]")?.textContent.includes("待接入钉钉")'),
+      'Reminder queue status missing');
+    const reminderText = await evaluate('document.querySelector("[data-reminder-extension]").textContent');
+    assert.match(reminderText, /自动检查已启用/);
+    assert.match(reminderText, /上次检查/);
+    assert.match(reminderText, /2026\/11\/18/);
+    assert.equal(await evaluate('Array.from(document.querySelectorAll("[data-reminder-extension] .pill"))'
+      + '.filter(node=>node.textContent==="待接入钉钉").length'), 1);
+    assert.equal(await evaluate('Array.from(document.querySelectorAll("[data-reminder-extension] .pill"))'
+      + '.some(node=>node.textContent==="已发送")'), false);
+    checks.push('Automatic reminders enabled and last checked time visible; queue remains pending DingTalk');
+    await mobile('Automatic reminder configuration');
+    await evaluate('document.querySelector("[data-reminder-extension]").scrollIntoView({block:"start"})');
+    await screenshot('admin-reminders');
+    await evaluate('Array.from(document.querySelectorAll("[data-reminder-extension] .pill"))'
+      + '.find(node=>node.textContent==="待接入钉钉").scrollIntoView({block:"center"})');
+    await screenshot('admin-reminder-queue');
+
     async function saveCatalog(index, values, expected) {
       const selector = '.admin-section:nth-child(' + (index + 1) + ') .admin-form';
       await evaluate('document.querySelectorAll(".admin-section")[' + index + '].open=true');
@@ -172,7 +203,7 @@ async function run() {
     await saveCatalog(2, { name: '验收测试活动' }, '验收测试活动');
     state = await evaluate('fetch("/api/state").then(response=>response.json())');
     const activityType = state.activityTypes.find(item => item.name === '验收测试活动');
-    const today = RoundStore.today();
+    const today = RoundStore.today(clock());
     const from = today.slice(0, 7) + '-01';
     const to = new Date(Date.UTC(Number(today.slice(0, 4)), Number(today.slice(5, 7)), 0)).toISOString().slice(0, 10);
     await saveCatalog(3, { deptId: department.id, activityTypeId: activityType.id, from, to, target: 3 }, '目标 3 次');
@@ -226,7 +257,72 @@ async function run() {
     await mobile('Saved record detail');
     currentScreenshot = 'staff-record';
     await screenshot(currentScreenshot);
-    checks.push('Teaching unscheduled entry, genuine save, dedicated status and record export link');
+    checks.push('Existing non-teaching entry, genuine save, dedicated status and record export link');
+
+    state = await evaluate('fetch("/api/state?from=' + from + '&to=' + today + '").then(response=>response.json())');
+    const ownTeachingDates = new Set(state.tasks.filter(task => task.type === 'teaching' && task.deptId === 'medicine'
+      && task.active !== false && !task.cancelledAt).map(task => task.date));
+    const unscheduledDate = Array.from({ length: 20 }, (_, index) => RoundStore.addDays(today, -index))
+      .find(date => !ownTeachingDates.has(date));
+    const scheduledDate = [...ownTeachingDates].filter(date => date <= today).sort().at(-1);
+    assert.ok(unscheduledDate && scheduledDate, 'Fixture must contain both planned and unplanned teaching dates');
+    await route('teaching?date=' + unscheduledDate);
+    await until(() => evaluate('!!document.querySelector("[data-action=unscheduled-report]")'), 'New teaching unscheduled entry missing');
+    await click('document.querySelector("[data-action=unscheduled-report]")');
+    await until(() => evaluate('!!document.querySelector("#ward-report-form")'), 'Teaching unscheduled form missing');
+    const teachingRoute = await evaluate('location.hash');
+    assert.match(teachingRoute, /type=teaching/);
+    assert.match(teachingRoute, /unscheduled=1/);
+    assert.equal(await evaluate('document.querySelector("#ward-report-form [name=date]").value'), unscheduledDate);
+    await fill('#ward-report-form', { teacherId, topic: '手机自动化验收无排班教学记录', notes: '独立的教学查房临时验收资料' });
+    await mobile('Teaching unscheduled form');
+    const teachingEventsFrom = connection.events.length;
+    await submit('#ward-report-form');
+    await until(() => evaluate('!!document.querySelector("#memo-form")'), 'Teaching unscheduled detail missing');
+    const teachingId = await evaluate('new URLSearchParams(location.hash.split("?")[1]).get("id")');
+    const teachingRecord = await evaluate('fetch("/api/records/' + teachingId + '").then(response=>response.json())');
+    assert.equal(teachingRecord.type, 'teaching');
+    assert.equal(teachingRecord.unscheduled, true);
+    assert.equal(teachingRecord.taskId, null);
+    assert.equal(teachingRecord.date, unscheduledDate);
+    assert.match(await evaluate('document.querySelector("#app").textContent'), /非查房日完成/);
+    const createRequest = connection.events.slice(teachingEventsFrom).find(event => event.method === 'Network.requestWillBeSent'
+      && event.params.request.method === 'POST' && event.params.request.url === origin + '/api/records');
+    assert.ok(createRequest, 'Teaching record must be submitted over HTTP');
+    const submitted = JSON.parse(createRequest.params.request.postData);
+    assert.equal(submitted.type, 'teaching');
+    assert.equal(submitted.unscheduled, true);
+    assert.equal(submitted.date, unscheduledDate);
+    await mobile('Teaching unscheduled detail');
+    currentScreenshot = 'staff-teaching-unscheduled';
+    await screenshot(currentScreenshot);
+    checks.push('New teaching unscheduled entry sends teaching/unscheduled and saves dedicated record status');
+
+    await click('document.querySelector("[data-edit]")');
+    await until(() => evaluate('!!document.querySelector("#record-edit-form")'), 'Teaching record edit form missing');
+    await fill('#record-edit-form', { date: scheduledDate, reason: '验收：不得改到已有本科室排班日' });
+    await submit('#record-edit-form');
+    await until(() => evaluate('!!document.querySelector("#record-edit-form [role=alert]:not([hidden])")'),
+      'Scheduled-date correction did not show a validation failure');
+    assert.match(await evaluate('document.querySelector("#record-edit-form [role=alert]").textContent'), /已有本科室.*排班/);
+    const failedPatch = connection.events.find(event => event.method === 'Network.responseReceived'
+      && event.params.response.url === origin + '/api/records/' + teachingId && event.params.response.status === 409);
+    assert.ok(failedPatch, 'Scheduled-date correction must be rejected by the server with 409');
+    expectedHttpFailures.push({ url: origin + '/api/records/' + teachingId, status: 409, reason: 'Scheduled-date correction is intentionally rejected' });
+    const unchanged = await evaluate('fetch("/api/records/' + teachingId + '").then(response=>response.json())');
+    assert.equal(unchanged.date, teachingRecord.date);
+    assert.equal(unchanged.submittedAt, teachingRecord.submittedAt);
+    assert.equal(unchanged.taskId, null);
+    assert.equal(unchanged.unscheduled, true);
+    assert.deepEqual(unchanged.revisions, teachingRecord.revisions);
+    await mobile('Rejected teaching correction');
+    currentScreenshot = 'staff-teaching-correction-rejected';
+    await evaluate('document.querySelector("#record-edit-form [role=alert]").scrollIntoView({block:"center"})');
+    await screenshot(currentScreenshot);
+    await click('document.querySelector("[data-back]")');
+    await until(() => evaluate('!!document.querySelector("#memo-form")'), 'Original detail did not reload after rejected correction');
+    assert.match(await evaluate('document.querySelector("#app").textContent'), /非查房日完成/);
+    checks.push('Scheduled-date correction is rejected with 409 and original record remains unchanged');
 
     await evaluate('(async()=>{ const state=await fetch("/api/state").then(r=>r.json());'
       + 'for(let index=0;index<24;index++){const response=await fetch("/api/records",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({'
@@ -251,10 +347,16 @@ async function run() {
         consoleErrors.push(event.params.args.map(argument => argument.value || argument.description || '').join(' '));
       }
       if (event.method === 'Log.entryAdded' && event.params.entry.level === 'error'
-          && !event.params.entry.url?.endsWith('/favicon.ico')) consoleErrors.push(event.params.entry.text);
+          && !event.params.entry.url?.endsWith('/favicon.ico')) {
+        const entry = event.params.entry;
+        const expected = entry.source === 'network' && expectedHttpFailures.some(failure => failure.url === entry.url
+          && entry.text.includes(String(failure.status)));
+        if (!expected) consoleErrors.push(entry.text);
+      }
     }
     assert.deepEqual(consoleErrors, [], 'Browser console reported application errors');
-    fs.writeFileSync(path.join(output, 'browser-smoke-report.json'), JSON.stringify({ passed: true, checks, consoleErrors, viewport: { width: 390, height: 844 } }, null, 2));
+    fs.writeFileSync(path.join(output, 'browser-smoke-report.json'), JSON.stringify({ passed: true, checks, consoleErrors, expectedHttpFailures,
+      viewport: { width: 390, height: 844 }, clock: clock().toISOString() }, null, 2));
     console.log('Browser smoke passed: ' + checks.length + ' checks; screenshots in ' + output);
   } catch (error) {
     if (connection && sessionId) {

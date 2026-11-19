@@ -30,7 +30,9 @@ function jobKey(job) {
   return JSON.stringify([job.ruleId, job.taskId, job.userId, job.reminderDate]);
 }
 
-function createReminders({ read, write, adminWrite, userFor, auditEntry, clock = () => new Date() }) {
+function createReminders({
+  read, write, adminWrite, userFor, auditEntry, clock = () => new Date(), prepareTasks = () => {}
+}) {
   const statusStore = RoundStore.create({}, clock);
 
   function now() {
@@ -108,8 +110,9 @@ function createReminders({ read, write, adminWrite, userFor, auditEntry, clock =
     const application = state.applications?.find((item) => item.id === task.type);
     if (application && (application.enabled === false
         || !(application.allowedRoles || ['admin', 'staff']).includes(user.role))) return false;
-    const personal = state.userApplications?.[user.id];
-    return !personal || personal.includes(task.type);
+    if (!state.userApplications || !Object.hasOwn(state.userApplications, user.id)) return true;
+    const personal = state.userApplications[user.id];
+    return Array.isArray(personal) && personal.includes(task.type);
   }
 
   function reminderDate(rule, task) {
@@ -134,6 +137,7 @@ function createReminders({ read, write, adminWrite, userFor, auditEntry, clock =
   function run(actor) {
     return adminWrite(actor, () => {
       const user = userFor(actor);
+      prepareTasks();
       const state = currentState();
       const timestamp = now();
       const checkedAt = new Date(timestamp).toISOString();

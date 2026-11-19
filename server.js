@@ -8,6 +8,7 @@ const { createMedia } = require('./backend/media');
 const { buildWorkbook, buildRecordHtml, buildRecordArchive } = require('./backend/export');
 const { createUploads } = require('./backend/uploads');
 const { createBackups } = require('./backend/backup');
+const { createReminderScheduler } = require('./backend/scheduler');
 
 const cookieName = 'ward_round_session';
 const uiDirectory = path.join(__dirname, 'demo');
@@ -247,6 +248,18 @@ function requestHandler(data, media, network) {
     }, Math.max(60000, intervalHours * 3600000));
     timer.unref(); network.closeServices = () => { clearInterval(timer); backups.close?.(); };
   }
+  const scheduler = createReminderScheduler({ intervalMs: network.reminderIntervalMs, now: network.clock,
+    run(actor) {
+      const admin = actor || data.read().users.find(user => user.active !== false && user.role === 'admin'
+        && data.db.prepare('SELECT 1 FROM app_credentials WHERE user_id=?').get(user.id));
+      if (!admin) throw fault(503, '没有启用的教务管理员，暂时无法自动检查提醒。');
+      return data.runReminders(admin);
+    },
+    onError: error => console.error('自动检查提醒失败：' + error.message)
+  });
+  const closeBackups = network.closeServices;
+  network.closeServices = () => { scheduler.close(); closeBackups?.(); };
+  network.startServices = () => scheduler.start();
   function checkLoginRate(request) {
     const address = request.socket.remoteAddress;
     const now = Date.now();
@@ -318,6 +331,7 @@ function requestHandler(data, media, network) {
 
       if (method === 'GET' && route === '/api/state') {
         const state = data.state(actor, url.searchParams.get('from') || undefined, url.searchParams.get('to') || undefined);
+        if (actor.role === 'admin') state.reminderScheduler = scheduler.snapshot();
         return json(response, 200, url.searchParams.get('scoped') === '1' ? scopedState(state, url.searchParams) : state);
       }
       if (method === 'GET' && route === '/api/records') {
@@ -410,7 +424,8 @@ function requestHandler(data, media, network) {
         return json(response, 201, data.saveReminder(actor, await readJson(request)));
       }
       if (method === 'POST' && route === '/api/reminders/run') {
-        return json(response, 200, data.runReminders(actor));
+        data.authorizeAdmin(actor);
+        return json(response, 200, await scheduler.check(actor));
       }
       if (method === 'POST' && route === '/api/records') {
         return json(response, 200, data.submit(actor, await readJson(request), media.canonicalize));
@@ -531,11 +546,14 @@ async function startServer({
   tlsKey = process.env.WARD_ROUND_TLS_KEY,
   tlsCert = process.env.WARD_ROUND_TLS_CERT,
   lateGrantHours = Number(process.env.WARD_ROUND_LATE_GRANT_HOURS || 48),
+  reminderIntervalMs = Number(process.env.WARD_ROUND_REMINDER_INTERVAL_MS ?? 60000),
   allowedUsers = process.env.WARD_ROUND_ALLOWED_USERS?.split(',').map(value => value.trim()).filter(Boolean)
 } = {}) {
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error('无效的端口。');
   const network = networkConfiguration({ host, publicOrigin, tlsKey, tlsCert });
   network.dataDirectory = dataDirectory;
+  network.clock = clock || (() => new Date());
+  network.reminderIntervalMs = reminderIntervalMs;
   mkdirSync(dataDirectory, { recursive: true });
   const data = createData({ databasePath: path.join(dataDirectory, 'ward-round.sqlite'), passwords, clock, lateGrantHours });
   let media;
@@ -563,6 +581,7 @@ async function startServer({
         resolve();
       });
     });
+    await network.startServices?.();
   } catch (error) {
     network.closeServices?.();
     media?.cleanup?.();

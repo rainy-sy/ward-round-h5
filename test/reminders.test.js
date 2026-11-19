@@ -1,9 +1,11 @@
 const assert = require('node:assert/strict');
-const { mkdtempSync, rmSync, realpathSync } = require('node:fs');
+const { mkdtempSync, rmSync, realpathSync, readFileSync } = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
+const vm = require('node:vm');
 const { startServer } = require('../server');
+const { createReminders } = require('../backend/reminders');
 
 async function setup(t) {
   const root = realpathSync(os.tmpdir());
@@ -100,4 +102,244 @@ test('应用关闭后不再为该业务生成提醒', async t => {
   assert.equal(result.created, 0, '应用停用后不应再生成教学提醒');
   const state = await (await admin.call('GET', '/api/state?from=2026-11-18&to=2026-11-18')).json();
   assert.deepEqual(state.notificationJobs, []);
+});
+
+function memoryReminders({ factory = createReminders, initialTime = '2026-11-18T09:00:00+08:00' } = {}) {
+  let currentTime = Date.parse(initialTime);
+  let inTransaction = false;
+  let prepare;
+  let auditFailure = false;
+  let auditLogs = [];
+  let state = {
+    departments: [{ id: 'medicine', name: '内科', active: true }],
+    users: [
+      { id: 'admin', name: '教务', deptId: 'medicine', role: 'admin', active: true },
+      { id: 'staff', name: '内科人员', deptId: 'medicine', role: 'staff', active: true }
+    ],
+    applications: [
+      { id: 'teaching', enabled: true, allowedRoles: ['admin', 'staff'] },
+      { id: 'bedside', enabled: true, allowedRoles: ['admin', 'staff'] }
+    ],
+    userApplications: {},
+    tasks: [
+      { id: 'teaching-task', type: 'teaching', deptId: 'medicine', date: '2026-11-18', week: '2026-11-16' },
+      { id: 'bedside-task', type: 'bedside', deptId: 'medicine', date: '2026-11-20',
+        week: '2026-11-16', startDate: '2026-11-16', endDate: '2026-11-22' }
+    ],
+    records: []
+  };
+  const admin = { id: 'admin' };
+  const userFor = actor => {
+    const user = state.users.find(item => item.id === actor?.id && item.active !== false);
+    if (!user) throw Object.assign(new Error('请先登录。'), { status: 401 });
+    return user;
+  };
+  const reminders = factory({
+    clock: () => new Date(currentTime),
+    read: () => structuredClone(state),
+    write(next) {
+      assert.equal(inTransaction, true, '提醒写入必须在管理员事务内');
+      state = structuredClone(next);
+    },
+    userFor,
+    adminWrite(actor, operation) {
+      const before = structuredClone({ state, auditLogs });
+      if (userFor(actor).role !== 'admin') throw Object.assign(new Error('需要管理员权限。'), { status: 403 });
+      assert.equal(inTransaction, false, '不得嵌套事务');
+      inTransaction = true;
+      try { return operation(); } catch (error) {
+        ({ state, auditLogs } = before);
+        throw error;
+      } finally {
+        inTransaction = false;
+      }
+    },
+    auditEntry(actor, action, entityType, id, before, after) {
+      assert.equal(inTransaction, true);
+      if (auditFailure) throw new Error('模拟审计失败');
+      auditLogs.push(structuredClone({ actorId: actor.id, action, entityType, id, before, after }));
+    },
+    prepareTasks() {
+      assert.equal(inTransaction, true, '任务生成必须复用提醒事务');
+      if (prepare) prepare(state);
+    }
+  });
+  return {
+    admin, reminders,
+    read: () => structuredClone(state),
+    mutate: operation => operation(state),
+    setTime: value => { currentTime = Date.parse(value); },
+    prepare: operation => { prepare = operation; },
+    failAudit: () => { auditFailure = true; }
+  };
+}
+
+function teachingReminder(fixture, patch = {}) {
+  return fixture.reminders.saveReminder(fixture.admin, {
+    type: 'teaching', deptId: 'medicine', at: '09:00', offsetDays: 0, ...patch
+  });
+}
+
+test('业务时钟固定时，真实日期改变不影响提醒触发和回执时间', () => {
+  const NativeDate = Date;
+  class OtherWallClock extends NativeDate {
+    constructor(...args) {
+      super(...(args.length ? args : ['2040-01-02T12:00:00+08:00']));
+    }
+    static now() { return NativeDate.parse('2040-01-02T12:00:00+08:00'); }
+  }
+  const sandbox = { module: { exports: {} }, require, Date: OtherWallClock };
+  vm.runInNewContext(readFileSync(path.join(__dirname, '../backend/reminders.js'), 'utf8'), sandbox);
+  const f = memoryReminders({
+    factory: sandbox.module.exports.createReminders, initialTime: '2026-11-18T08:59:59.999+08:00'
+  });
+  teachingReminder(f);
+  assert.equal(f.reminders.run(f.admin).created, 0);
+  f.setTime('2026-11-18T09:00:00+08:00');
+  const result = f.reminders.run(f.admin);
+  assert.equal(result.created, 1);
+  assert.equal(result.checkedAt, '2026-11-18T01:00:00.000Z');
+  const job = f.read().notificationJobs[0];
+  assert.equal(job.reminderDate, '2026-11-18');
+  assert.equal(job.scheduledAt, '2026-11-18T01:00:00.000Z');
+  assert.equal(f.reminders.run(f.admin).created, 0);
+});
+
+test('constructor及toString账号使用自身权限，空数组与无效映射均不授予提醒', () => {
+  const f = memoryReminders();
+  f.mutate(state => {
+    state.users = [state.users[0], ...['constructor', 'toString', 'denied', 'malformed', 'wrong-app'].map(id => ({
+      id, name: id, deptId: 'medicine', role: 'staff', active: true
+    }))];
+    state.userApplications = { denied: [], malformed: 'teaching', 'wrong-app': ['bedside'] };
+  });
+  teachingReminder(f);
+  assert.equal(f.reminders.run(f.admin).created, 2);
+  assert.deepEqual(f.read().notificationJobs.map(job => job.userId).sort(), ['constructor', 'toString']);
+  f.mutate(state => {
+    state.userApplications.constructor = [];
+    state.userApplications.toString = ['teaching'];
+  });
+  const checked = f.reminders.run(f.admin);
+  assert.equal(checked.created, 0);
+  assert.equal(checked.cancelled, 1);
+  const jobs = f.read().notificationJobs;
+  assert.equal(jobs.find(job => job.userId === 'constructor').status, 'cancelled');
+  assert.equal(jobs.find(job => job.userId === 'toString').status, 'pending');
+  assert.ok(jobs.every(job => job.channelStatus === 'unconfigured'));
+});
+
+test('任务预生成在授权事务中先于读取执行，并随检查失败整体回滚', () => {
+  const f = memoryReminders();
+  f.mutate(state => { state.tasks = []; });
+  teachingReminder(f);
+  f.prepare(state => {
+    if (!state.tasks.length) {
+      state.tasks.push({ id: 'prepared-task', type: 'teaching', deptId: 'medicine', date: '2026-11-18' });
+    }
+  });
+  assert.throws(() => f.reminders.run({ id: 'staff', role: 'admin' }), { status: 403 });
+  assert.deepEqual(f.read().tasks, []);
+  assert.equal(f.reminders.run(f.admin).created, 1);
+  assert.equal(f.read().notificationJobs[0].taskId, 'prepared-task');
+  assert.equal(f.reminders.run(f.admin).created, 0);
+  const broken = memoryReminders();
+  broken.mutate(state => { state.tasks = []; });
+  teachingReminder(broken);
+  const before = broken.read();
+  broken.prepare(state => {
+    state.tasks.push({ id: 'rollback-task', type: 'teaching', deptId: 'medicine', date: '2026-11-18' });
+  });
+  broken.failAudit();
+  assert.throws(() => broken.reminders.run(broken.admin), /模拟审计失败/);
+  assert.deepEqual(broken.read(), before);
+});
+
+test('教学完成及同周床头补充记录会取消已有提醒，撤销记录不会冒充已完成', () => {
+  const f = memoryReminders();
+  teachingReminder(f);
+  f.reminders.saveReminder(f.admin, {
+    type: 'bedside', deptId: 'medicine', at: '09:00', offsetDays: 2
+  });
+  assert.equal(f.reminders.run(f.admin).created, 2);
+  f.mutate(state => {
+    state.records.push(
+      { id: 'voided', type: 'teaching', taskId: 'teaching-task', deptId: 'medicine',
+        completion: 'done', submittedAt: '2026-11-18T01:01:00Z', voidedAt: '2026-11-18T01:02:00Z' },
+      { id: 'supplement', type: 'bedside', taskId: null, deptId: 'medicine', week: '2026-11-16',
+        date: '2026-11-18', completion: 'done', submittedAt: '2026-11-18T01:01:00Z' }
+    );
+  });
+  f.setTime('2026-11-18T09:03:00+08:00');
+  assert.equal(f.reminders.run(f.admin).cancelled, 1);
+  let jobs = f.read().notificationJobs;
+  assert.equal(jobs.find(job => job.type === 'teaching').status, 'pending');
+  assert.equal(jobs.find(job => job.type === 'bedside').status, 'cancelled');
+  f.mutate(state => {
+    state.records.push({ id: 'valid', type: 'teaching', taskId: 'teaching-task', deptId: 'medicine',
+      completion: 'done', submittedAt: '2026-11-18T01:04:00Z' });
+  });
+  f.setTime('2026-11-18T09:05:00+08:00');
+  assert.equal(f.reminders.run(f.admin).cancelled, 1);
+  jobs = f.read().notificationJobs;
+  assert.ok(jobs.every(job => job.status === 'cancelled'));
+  assert.ok(jobs.every(job => job.channelStatus === 'unconfigured'));
+});
+
+test('停用规则立即取消队列，权限或应用关闭在下一次检查取消', () => {
+  const f = memoryReminders();
+  const first = teachingReminder(f);
+  f.reminders.saveReminder(f.admin, {
+    type: 'bedside', deptId: '', at: '09:00', offsetDays: 2
+  });
+  assert.equal(f.reminders.run(f.admin).created, 2);
+  f.reminders.saveReminder(f.admin, { id: first.id, enabled: false });
+  assert.equal(f.read().notificationJobs.find(job => job.ruleId === first.id).status, 'cancelled');
+  f.mutate(state => { state.applications.find(item => item.id === 'bedside').allowedRoles = ['admin']; });
+  assert.equal(f.reminders.run(f.admin).cancelled, 1);
+  assert.equal(f.reminders.run(f.admin).created, 0);
+});
+
+test('教学次日截止前仍可提醒，D加2零点取消且不再生成', () => {
+  const f = memoryReminders({ initialTime: '2026-11-19T23:58:59.999+08:00' });
+  teachingReminder(f, { at: '23:59', offsetDays: 1 });
+  assert.equal(f.reminders.run(f.admin).created, 0);
+  f.setTime('2026-11-19T23:59:00+08:00');
+  assert.equal(f.reminders.run(f.admin).created, 1);
+  f.setTime('2026-11-20T00:00:00+08:00');
+  const result = f.reminders.run(f.admin);
+  assert.equal(result.cancelled, 1);
+  assert.equal(result.created, 0);
+  assert.match(f.read().notificationJobs[0].reason, /期限已结束/);
+});
+
+test('床头周日23点59分可提醒，下周一零点取消且不再生成', () => {
+  const f = memoryReminders({ initialTime: '2026-11-22T23:59:00+08:00' });
+  f.reminders.saveReminder(f.admin, { type: 'bedside', deptId: '', at: '23:59', offsetDays: 6 });
+  assert.equal(f.reminders.run(f.admin).created, 1);
+  f.setTime('2026-11-23T00:00:00+08:00');
+  const result = f.reminders.run(f.admin);
+  assert.equal(result.cancelled, 1);
+  assert.equal(result.created, 0);
+  assert.equal(result.pending, 0);
+});
+
+test('跨北京时间午夜按提醒日期匹配，提前日和任务日分别生成一次', () => {
+  const f = memoryReminders({ initialTime: '2026-11-18T23:58:59.999+08:00' });
+  f.mutate(state => {
+    state.tasks = [{ id: 'tomorrow', type: 'teaching', deptId: 'medicine', date: '2026-11-19' }];
+  });
+  teachingReminder(f, { at: '23:59', offsetDays: -1 });
+  teachingReminder(f, { at: '00:00', offsetDays: 0 });
+  assert.equal(f.reminders.run(f.admin).created, 0);
+  f.setTime('2026-11-18T23:59:00+08:00');
+  assert.equal(f.reminders.run(f.admin).created, 1);
+  assert.equal(f.reminders.run(f.admin).created, 0);
+  f.setTime('2026-11-19T00:00:00+08:00');
+  assert.equal(f.reminders.run(f.admin).created, 1);
+  assert.equal(f.reminders.run(f.admin).created, 0);
+  const jobs = f.read().notificationJobs;
+  assert.deepEqual(jobs.map(job => job.reminderDate).sort(), ['2026-11-18', '2026-11-19']);
+  assert.equal(new Set(jobs.map(job => job.id)).size, 2);
+  assert.ok(jobs.every(job => job.status === 'pending' && job.channelStatus === 'unconfigured'));
 });
