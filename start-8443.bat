@@ -15,7 +15,8 @@ set "WARD_ROUND_HOST=0.0.0.0"
 set "WARD_ROUND_PUBLIC_ORIGIN=https://192.168.110.235:8443"
 set "WARD_ROUND_HTTP_REDIRECT_PORTS=8787,8788"
 set "WARD_ROUND_DATA_DIR=%~dp0.ward-round-data"
-set "WARD_ROUND_ALLOWED_USERS=admin,teacher1,teacher2,teacher3,phone,teacher-medicine-1,teacher-medicine-2"
+rem Access is controlled by account management (active users + password); no hard-coded allowlist.
+set "WARD_ROUND_ALLOWED_USERS="
 set "WARD_ROUND_TLS_KEY=%~dp0.ward-round-data\certs\key.pem"
 set "WARD_ROUND_TLS_CERT=%~dp0.ward-round-data\certs\cert.pem"
 
