@@ -300,6 +300,27 @@ test('停用规则立即取消队列，权限或应用关闭在下一次检查�
   assert.equal(f.reminders.run(f.admin).created, 0);
 });
 
+test('同日重启及调整规则会生成一个新的待处理提醒，保留已取消历史', () => {
+  const f = memoryReminders();
+  const rule = teachingReminder(f);
+  assert.equal(f.reminders.run(f.admin).created, 1);
+  f.reminders.saveReminder(f.admin, { id: rule.id, enabled: false });
+  assert.equal(f.reminders.run(f.admin).created, 0);
+  f.reminders.saveReminder(f.admin, { id: rule.id, enabled: true });
+  assert.equal(f.reminders.run(f.admin).created, 1);
+  assert.equal(f.reminders.run(f.admin).created, 0);
+
+  f.reminders.saveReminder(f.admin, { id: rule.id, at: '09:30' });
+  assert.equal(f.reminders.run(f.admin).created, 0);
+  f.setTime('2026-11-18T09:30:00+08:00');
+  assert.equal(f.reminders.run(f.admin).created, 1);
+  assert.equal(f.reminders.run(f.admin).created, 0);
+  const jobs = f.read().notificationJobs;
+  assert.equal(new Set(jobs.map(job => job.id)).size, 3);
+  assert.deepEqual(jobs.map(job => job.status), ['cancelled', 'cancelled', 'pending']);
+  assert.equal(jobs.at(-1).scheduledAt, '2026-11-18T01:30:00.000Z');
+});
+
 test('教学次日截止前仍可提醒，D加2零点取消且不再生成', () => {
   const f = memoryReminders({ initialTime: '2026-11-19T23:58:59.999+08:00' });
   teachingReminder(f, { at: '23:59', offsetDays: 1 });

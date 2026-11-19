@@ -20,6 +20,12 @@ const candidates = [
 ].filter(Boolean);
 const pause = milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds));
 
+function sampleAudio() {
+  const samples = Buffer.alloc(1600);
+  const header = Buffer.from('524946466406000057415645666d74201000000001000100401f0000803e0000020010006461746140060000', 'hex');
+  return Buffer.concat([header, samples]);
+}
+
 async function until(work, label, timeout = 15000) {
   const end = Date.now() + timeout;
   let lastError;
@@ -259,6 +265,16 @@ async function run() {
     await until(() => evaluate('!!document.querySelector("#ward-report-form")'), 'Unscheduled report form missing');
     const teacherId = await evaluate('Array.from(document.querySelector("#ward-report-form [name=teacherId]").options).find(option=>option.value).value');
     await fill('#ward-report-form', { teacherId, topic: '手机自动化验收非排班记录', notes: '完全使用临时测试资料' });
+    const audio = sampleAudio();
+    await evaluate(`(() => {
+      const input = document.querySelector('#ward-report-form .media-file');
+      const selection = new DataTransfer();
+      selection.items.add(new File([Uint8Array.from(atob(${JSON.stringify(audio.toString('base64'))}), char => char.charCodeAt(0))],
+        '现场录音.wav', { type: 'audio/wav' }));
+      input.files = selection.files;
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+    })()`);
+    await until(() => evaluate('!!document.querySelector(".media-draft") && !document.querySelector("#ward-report-form button[type=submit]").disabled'), 'Audio draft missing');
     await mobile('Report form');
     await submit('#ward-report-form');
     await until(() => evaluate('!!document.querySelector("#memo-form")'), 'Saved record detail missing');
@@ -272,6 +288,27 @@ async function run() {
     currentScreenshot = 'staff-record';
     await screenshot(currentScreenshot);
     checks.push('Existing non-teaching entry, genuine save, dedicated status and record export link');
+
+    const recordId = await evaluate('new URLSearchParams(location.hash.split("?")[1]).get("id")');
+    const originalAttachment = await evaluate(`fetch('/api/records/' + ${JSON.stringify(recordId)}).then(response => response.json()).then(record => record.attachments[0])`);
+    assert.equal(originalAttachment.name, '现场录音.wav');
+    await click('document.querySelector("[data-edit]")');
+    await until(() => evaluate('!!document.querySelector("#record-edit-form")'), 'Attachment correction form missing');
+    await click('document.querySelector("[name=replaceAttachments]")');
+    await fill('#record-edit-form', { reason: '验收：核对历史附件下载' });
+    await submit('#record-edit-form');
+    await until(() => evaluate('!!document.querySelector(".revision-list details summary")'), 'Revision history missing');
+    await click('document.querySelector(".revision-list details summary")');
+    const previous = await evaluate(`(async () => {
+      const link = document.querySelector('.revision-list details[open] a[download]');
+      const response = await fetch(link.href);
+      return { name: link.download, url: link.getAttribute('href'), status: response.status,
+        bytes: btoa(String.fromCharCode(...new Uint8Array(await response.arrayBuffer()))) };
+    })()`);
+    assert.deepEqual(previous, { name: originalAttachment.name, url: '/api/attachments/' + originalAttachment.id,
+      status: 200, bytes: audio.toString('base64') });
+    assert.equal(await evaluate(`fetch('/api/records/' + ${JSON.stringify(recordId)}).then(response => response.json()).then(record => record.attachments.length)`), 0);
+    checks.push('Replaced current material and downloaded unmodified attachment from the revision');
 
     state = await evaluate('fetch("/api/state?from=' + from + '&to=' + today + '").then(response=>response.json())');
     const ownTeachingDates = new Set(state.tasks.filter(task => task.type === 'teaching' && task.deptId === 'medicine'

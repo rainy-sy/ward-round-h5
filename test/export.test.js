@@ -316,21 +316,23 @@ test('床头任务按周开始日筛选，在下一周一零点进入已到期�
   assert.equal(outside['应做任务数'], 0);
 });
 
-test('其他活动计划仅统计查询完整覆盖的启用目标和同科室类型日期内实际记录', () => {
+test('其他活动计划仅计入完整覆盖的启用正目标，零目标活动仍计入有效记录', () => {
   const state = fixture();
   const base = state.records[0];
-  state.activityTypes.push({ id: 'case', name: '病例讨论' });
+  state.activityTypes.push({ id: 'case', name: '病例讨论' }, { id: 'zero', name: '无目标活动' });
   state.records = [
     { ...base, id: 'lecture-first', type: 'other', activityTypeId: 'lecture', date: '2026-11-05' },
     { ...base, id: 'lecture-last', type: 'other', activityTypeId: 'lecture', date: '2026-11-28' },
     { ...base, id: 'case-inside', type: 'other', activityTypeId: 'case', date: '2026-11-12' },
     { ...base, id: 'case-outside', type: 'other', activityTypeId: 'case', date: '2026-11-20' },
+    { ...base, id: 'zero-record', type: 'other', activityTypeId: 'zero', date: '2026-11-29' },
     { ...base, id: 'void-lecture', type: 'other', activityTypeId: 'lecture', date: '2026-11-10', voidedAt: state.asOf },
     { ...base, id: 'surgery-record', type: 'other', deptId: 'surgery', activityTypeId: 'lecture', date: '2026-11-12' },
   ];
   state.activityPlans = [
     { id: 'lecture-plan', deptId: 'medicine', activityTypeId: 'lecture', from: '2026-11-01', to: '2026-11-30', target: 3, active: true },
     { id: 'case-plan', deptId: 'medicine', activityTypeId: 'case', from: '2026-11-10', to: '2026-11-15', target: 2, active: true },
+    { id: 'zero-plan', deptId: 'medicine', activityTypeId: 'zero', from: '2026-11-01', to: '2026-11-30', target: 0, active: true },
     { id: 'inactive', deptId: 'medicine', activityTypeId: 'lecture', from: '2026-11-01', to: '2026-11-30', target: 99, active: false },
     { id: 'starts-before', deptId: 'medicine', activityTypeId: 'lecture', from: '2026-10-01', to: '2026-11-30', target: 100, active: true },
     { id: 'ends-after', deptId: 'medicine', activityTypeId: 'lecture', from: '2026-11-20', to: '2026-12-10', target: 9, active: true },
@@ -338,7 +340,7 @@ test('其他活动计划仅统计查询完整覆盖的启用目标和同科室�
   ];
   const options = { state, type: 'other', deptId: 'medicine', from: '2026-11-01', to: '2026-11-30' };
   const row = summary(options)[0];
-  assert.equal(row['有效记录次数'], 4);
+  assert.equal(row['有效记录次数'], 5);
   assert.equal(row['活动计划次数'], 5);
   assert.equal(row['计划内完成次数'], 3);
   assert.equal(row['活动计划达成率'], '60%');
@@ -348,6 +350,11 @@ test('其他活动计划仅统计查询完整覆盖的启用目标和同科室�
   assert.equal(lecture['活动计划次数'], 3);
   assert.equal(lecture['计划内完成次数'], 2);
   assert.equal(lecture['活动计划达成率'], '67%');
+  const zero = summary({ ...options, activityTypeId: 'zero' })[0];
+  assert.equal(zero['有效记录次数'], 1);
+  assert.equal(zero['活动计划次数'], '');
+  assert.equal(zero['计划内完成次数'], '');
+  assert.equal(zero['活动计划达成率'], '');
   const partial = summary({ ...options, from: '2026-11-05', to: '2026-11-25' })[0];
   assert.equal(partial['有效记录次数'], 3);
   assert.equal(partial['活动计划次数'], 2);
@@ -358,7 +365,7 @@ test('其他活动计划仅统计查询完整覆盖的启用目标和同科室�
   assert.equal(incomplete['计划内完成次数'], '');
   assert.equal(incomplete['活动计划达成率'], '');
   const teacher = summary({ ...options, teacherId: 'teacher-a' })[0];
-  assert.equal(teacher['有效记录次数'], 4);
+  assert.equal(teacher['有效记录次数'], 5);
   assert.equal(teacher['活动计划次数'], '');
 });
 
