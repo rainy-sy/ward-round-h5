@@ -172,8 +172,21 @@ function createData({ databasePath, passwords, clock = () => new Date(), lateGra
       setValue.run('teaching-rounds-demo-v1', JSON.stringify(snapshot));
     }
 
+    // 教师名录以登录账号为准：只要有对应账号，姓名/科室/启用状态一律取账号的值，
+    // 保证账号管理页改动后名录自动同步。账号表里找不到的历史教师条目予以保留，
+    // 避免旧记录里的教师引用失效；教务管理员与联调账号不作为带教教师。
+    function deriveTeachers(users, existing = []) {
+      const derived = users
+        .filter((user) => user.role !== 'admin' && user.id !== 'phone')
+        .map((user) => ({ id: user.id, name: user.name, deptId: user.deptId, active: user.active !== false }));
+      const accountIds = new Set(users.map((user) => user.id));
+      const legacy = (existing || []).filter((teacher) => teacher && teacher.id && !accountIds.has(teacher.id));
+      return [...derived, ...legacy];
+    }
+
     function syncUsers(snapshot) {
       snapshot.users = allUsers.all().map(safeUser);
+      snapshot.teachers = deriveTeachers(snapshot.users, snapshot.teachers);
       writeSnapshot(snapshot);
     }
 

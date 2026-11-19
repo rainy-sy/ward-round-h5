@@ -102,6 +102,37 @@ test('用户持久化、密码重置、停用和最后一位管理员保护', (t
   assert.ok(!logs.includes('password_hash'));
 });
 
+test('带教教师名录由账号派生，账号增删改自动同步', (t) => {
+  const f = fixture(t);
+  const { data, admin, staff } = f;
+  const inTeachers = (id) => data.read().teachers.find((item) => item.id === id);
+
+  // 管理员不进入带教教师名录，科室人员进入
+  assert.equal(inTeachers(admin.id), undefined);
+  assert.equal(inTeachers(staff.id)?.name, staff.name);
+
+  // 新增 staff 账号自动成为带教教师
+  const created = data.saveUser(admin, {
+    username: 'teacher-new', name: '新带教老师', deptId: 'surgery', role: 'staff', password: 'teacher-new-pass'
+  });
+  assert.equal(inTeachers(created.id)?.name, '新带教老师');
+  assert.equal(inTeachers(created.id)?.deptId, 'surgery');
+
+  // 改名与调科同步到名录
+  data.saveUser(admin, { ...created, name: '新带教老师（改名）', deptId: 'medicine' });
+  assert.equal(inTeachers(created.id)?.name, '新带教老师（改名）');
+  assert.equal(inTeachers(created.id)?.deptId, 'medicine');
+
+  // 停用账号后仍在名录中（供历史记录显示），但标记为停用、不再可选
+  data.saveUser(admin, { ...created, active: false });
+  assert.equal(inTeachers(created.id)?.active, false);
+
+  // 重启后派生关系仍然成立
+  f.close(data);
+  const restarted = f.open();
+  assert.equal(restarted.read().teachers.find((item) => item.id === created.id)?.active, false);
+});
+
 test('检查持久化默认口令不创建会话，停用账号不影响网络准入', (t) => {
   const { data, admin, staff } = fixture(t);
   assert.equal(data.hasDefaultCredentials(), false);

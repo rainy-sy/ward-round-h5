@@ -248,21 +248,24 @@
       };
     }, value => app.store.saveDepartment(value));
 
-    editorSection('教师管理', teachers, 'teachers', fields => {
-      const name = input('name');
-      const department = select('deptId', availableOptions(departments), '', '请选择科室');
-      fields.append(field('教师姓名', name), field('所属科室', department));
-      return {
-        fill(item) {
-          name.value = item?.name || '';
-          setOptions(department, departments, item?.deptId, '请选择科室');
-        },
-        value: () => ({ name: name.value.trim(), deptId: department.value }),
-        existing: item => ({ name: item.name, deptId: item.deptId }),
-        title: item => item.name,
-        description: item => displayName(departments, item.deptId)
-      };
-    }, value => app.store.saveTeacher(value));
+    // 教师名录已改为账号的派生视图：新增/改名/调科/停用统一在「账号管理」完成，
+    // 这里只展示结果，避免两个入口各自写入导致名单再次分叉。
+    const teacherPanel = section('带教教师（由账号同步）', teachers.length + ' 人', 'teachers');
+    teacherPanel.body.append(element('p', 'muted',
+      '带教教师名单由科室人员账号自动生成。新增教师、修改姓名或科室、启停账号，请在下方「账号管理」中操作，这里会自动同步。'));
+    if (!teachers.length) {
+      teacherPanel.body.append(element('p', 'empty', '暂无带教教师，请先在账号管理中新增科室人员账号。'));
+    }
+    for (const teacher of teachers) {
+      const row = element('div', 'admin-item');
+      const main = element('div', 'admin-item-main');
+      const title = element('div', 'admin-item-title');
+      title.append(element('strong', '', teacher.name));
+      title.append(element('span', 'pill ' + (teacher.active === false ? 'gray' : 'green'), teacher.active === false ? '已停用' : '已启用'));
+      main.append(title, element('p', 'muted', displayName(departments, teacher.deptId)));
+      row.append(main);
+      teacherPanel.body.append(row);
+    }
 
     editorSection('活动类型管理', activityTypes, 'activityTypes', fields => {
       const name = input('name');
