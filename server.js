@@ -9,6 +9,7 @@ const { buildWorkbook, buildRecordHtml, buildRecordArchive } = require('./backen
 const { createUploads } = require('./backend/uploads');
 const { createBackups } = require('./backend/backup');
 const { createReminderScheduler } = require('./backend/scheduler');
+const { createHttpsRedirectHandler } = require('./backend/redirect');
 
 const cookieName = 'ward_round_session';
 const uiDirectory = path.join(__dirname, 'demo');
@@ -536,6 +537,31 @@ function networkConfiguration({ host, publicOrigin, tlsKey, tlsCert }) {
   };
 }
 
+function redirectConfiguration(value, network, mainPort) {
+  let ports = value;
+  if (typeof value === 'string') {
+    ports = value.trim() ? value.split(',').map(part => {
+      if (!/^\d{1,5}$/.test(part.trim())) throw new Error('HTTP 跳转端口须为逗号分隔的整数。');
+      return Number(part.trim());
+    }) : [];
+  }
+  if (!Array.isArray(ports) || ports.length > 8 || ports.some(port => !Number.isInteger(port) || port < 0 || port > 65535)) {
+    throw new Error('HTTP 跳转端口配置无效。');
+  }
+  const fixedPorts = ports.filter(port => port !== 0);
+  if (new Set(fixedPorts).size !== fixedPorts.length || fixedPorts.includes(mainPort)) throw new Error('HTTP 跳转端口不能重复或占用业务端口。');
+  if (ports.length && network.origin?.protocol !== 'https:') throw new Error('统一入口需要配置 HTTPS 公开地址。');
+  return ports;
+}
+
+function closeListener(listener) {
+  return new Promise(resolve => {
+    if (!listener?.listening) return resolve();
+    listener.close(() => resolve());
+    listener.closeIdleConnections?.();
+  });
+}
+
 async function startServer({
   port = Number(process.env.WARD_ROUND_PORT ?? 8787),
   dataDirectory = process.env.WARD_ROUND_DATA_DIR || path.join(__dirname, '.ward-round-data'),
@@ -547,10 +573,12 @@ async function startServer({
   tlsCert = process.env.WARD_ROUND_TLS_CERT,
   lateGrantHours = Number(process.env.WARD_ROUND_LATE_GRANT_HOURS || 48),
   reminderIntervalMs = Number(process.env.WARD_ROUND_REMINDER_INTERVAL_MS ?? 60000),
+  httpRedirectPorts = process.env.WARD_ROUND_HTTP_REDIRECT_PORTS || [],
   allowedUsers = process.env.WARD_ROUND_ALLOWED_USERS?.split(',').map(value => value.trim()).filter(Boolean)
 } = {}) {
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error('无效的端口。');
   const network = networkConfiguration({ host, publicOrigin, tlsKey, tlsCert });
+  const redirectPorts = redirectConfiguration(httpRedirectPorts, network, port);
   network.dataDirectory = dataDirectory;
   network.clock = clock || (() => new Date());
   network.reminderIntervalMs = reminderIntervalMs;
@@ -558,6 +586,7 @@ async function startServer({
   const data = createData({ databasePath: path.join(dataDirectory, 'ward-round.sqlite'), passwords, clock, lateGrantHours });
   let media;
   let server;
+  const redirectServers = [];
   try {
     if (allowedUsers !== undefined) {
       if (!Array.isArray(allowedUsers) || !allowedUsers.length || allowedUsers.length > 100
@@ -581,8 +610,22 @@ async function startServer({
         resolve();
       });
     });
+    for (const redirectPort of redirectPorts) {
+      const redirect = http.createServer({ requestTimeout: 10000, headersTimeout: 10000 }, createHttpsRedirectHandler(network.origin.origin));
+      redirectServers.push(redirect);
+      await new Promise((resolve, reject) => {
+        const failed = error => reject(error);
+        redirect.once('error', failed);
+        redirect.listen(redirectPort, host, () => {
+          redirect.removeListener('error', failed);
+          resolve();
+        });
+      });
+    }
     await network.startServices?.();
   } catch (error) {
+    await Promise.all(redirectServers.map(closeListener));
+    await closeListener(server);
     network.closeServices?.();
     media?.cleanup?.();
     data.close();
@@ -593,6 +636,14 @@ async function startServer({
     media.cleanup?.();
     data.close();
   });
+  const originalClose = server.close;
+  let closingRedirects;
+  server.close = function close(callback) {
+    closingRedirects ||= Promise.all(redirectServers.map(closeListener));
+    closingRedirects.then(() => originalClose.call(server, callback));
+    return server;
+  };
+  server.httpRedirectServers = redirectServers;
   server.wardRoundUrl = network.origin?.origin || `${network.secure ? 'https' : 'http'}://127.0.0.1:${server.address().port}`;
   return server;
 }
