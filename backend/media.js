@@ -134,12 +134,8 @@ function createMedia(db, options = {}) {
     || (dbFile ? path.join(path.dirname(dbFile), 'attachments') : mkdtempSync(path.join(tmpdir(), 'ward-round-media-')));
   mkdirSync(configuredDirectory, { recursive: true });
   const directory = realpathSync(configuredDirectory);
-  const bundledProbe = 'D:/LenovoSoftstore/Install/EVluping/ffprobe.exe';
-  const probe = options.ffprobePath ?? process.env.WARD_ROUND_FFPROBE
-    ?? (existsSync(bundledProbe) ? bundledProbe : 'ffprobe');
-  const bundledEncoder = 'D:/LenovoSoftstore/Install/EVluping/ffmpeg.exe';
-  const encoder = options.ffmpegPath ?? process.env.WARD_ROUND_FFMPEG
-    ?? (existsSync(bundledEncoder) ? bundledEncoder : 'ffmpeg');
+  const probe = options.ffprobePath ?? process.env.WARD_ROUND_FFPROBE ?? 'ffprobe';
+  const encoder = options.ffmpegPath ?? process.env.WARD_ROUND_FFMPEG ?? 'ffmpeg';
   const font = options.watermarkFont ?? process.env.WARD_ROUND_WATERMARK_FONT
     ?? 'C:/Windows/Fonts/msyh.ttc';
 

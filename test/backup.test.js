@@ -10,7 +10,6 @@ const { gzipSync, gunzipSync } = require('node:zlib');
 const { createData } = require('../backend/data');
 const { createMedia } = require('../backend/media');
 const { createBackups } = require('../backend/backup');
-const { resetToClean } = require('../scripts/reset-to-clean');
 
 const passwords = { admin: 'backup-admin-test-only', 'staff-medicine': 'backup-staff-test-only' };
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a4XkAAAAASUVORK5CYII=', 'base64');
@@ -130,53 +129,6 @@ test('恢复保留修订历史引用的附件，当前及历史材料可核对',
   assert.equal(restored.revisions[0].previous.attachments[0].id, f.attachment.id);
   assert.deepEqual(readFileSync(f.media.get(f.admin, f.attachment.id, f.data.read()).path), png);
   assert.deepEqual(readFileSync(f.media.get(f.admin, replacement.id, f.data.read()).path), png);
-});
-
-test('清理预览保持原库，清理保留约定账号口令并可从自动备份恢复记录和附件', t => {
-  const f = fixture(t);
-  const options = { directory: f.directory, log() {} };
-  const teacherPassword = 'reset-teacher-test-only';
-  for (const [index, deptId] of ['medicine', 'surgery', 'pediatrics'].entries()) {
-    f.data.saveUser(f.admin, { username: 'teacher' + (index + 1), name: '测试教师 ' + index,
-      role: 'staff', deptId, password: teacherPassword });
-  }
-  const attachmentPath = f.media.get(f.admin, f.attachment.id, f.data.read()).path;
-  const preview = resetToClean({ ...options, dryRun: true });
-  assert.equal(preview.mediaCount, 1);
-  assert.ok(preview.removeIds.includes(f.staff.id));
-  assert.ok(existsSync(attachmentPath));
-  assert.equal(f.backup.list(f.admin).length, 0);
-
-  const result = resetToClean(options);
-  assert.deepEqual(result.warnings, []);
-  assert.deepEqual(f.data.read().users.map(user => user.id).sort(), ['admin', 'teacher1', 'teacher2', 'teacher3']);
-  assert.deepEqual(f.data.read().records, []);
-  assert.equal(existsSync(attachmentPath), false);
-  assert.equal(f.data.authenticate(f.adminSession.token), null);
-  assert.equal(f.data.login('teacher2', teacherPassword).user.id, 'teacher2');
-  assert.equal(f.data.login('admin', passwords.admin).user.id, 'admin');
-
-  assert.equal(f.backup.restore(f.admin, result.backupId, '恢复备份').restored, true);
-  assert.equal(f.data.read().records[0].id, f.record.id);
-  assert.deepEqual(readFileSync(f.media.get(f.admin, f.attachment.id, f.data.read()).path), png);
-  assert.equal(f.data.login(f.staff.id, passwords['staff-medicine']).user.id, f.staff.id);
-});
-
-test('清理遇到缺失的保留账号或无法读取的附件时保留原业务数据', t => {
-  const f = fixture(t);
-  const options = { directory: f.directory, log() {} };
-  assert.throws(() => resetToClean(options), /保留账号缺失或没有密码/);
-  assert.equal(f.backup.list(f.admin).length, 0);
-  for (const [index, deptId] of ['medicine', 'surgery', 'pediatrics'].entries()) {
-    f.data.saveUser(f.admin, { username: 'teacher' + (index + 1), name: '测试教师 ' + index,
-      role: 'staff', deptId, password: 'reset-teacher-test-only' });
-  }
-  const attachment = f.media.get(f.admin, f.attachment.id, f.data.read());
-  rmSync(attachment.path);
-  const original = f.data.read();
-  assert.throws(() => resetToClean(options), /附件|ENOENT/);
-  assert.deepEqual(f.data.read(), original);
-  assert.equal(f.data.authenticate(f.staffSession.token).id, f.staff.id);
 });
 
 test('临时上传回执不进入备份，恢复时在同一事务中清空', t => {

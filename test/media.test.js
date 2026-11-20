@@ -2,7 +2,7 @@
 
 const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
-const { existsSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync } = require('node:fs');
+const { mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync } = require('node:fs');
 const { tmpdir } = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
@@ -129,11 +129,13 @@ test('视频校验工具未配置时明确拒绝，失败上传清理临时文�
   assert.equal(db.prepare('SELECT COUNT(*) AS count FROM attachments').get().count, 0);
 });
 
-const ffmpeg = process.env.WARD_ROUND_FFMPEG || 'D:/LenovoSoftstore/Install/EVluping/ffmpeg.exe';
-const ffprobe = process.env.WARD_ROUND_FFPROBE || 'D:/LenovoSoftstore/Install/EVluping/ffprobe.exe';
+const ffmpeg = process.env.WARD_ROUND_FFMPEG || 'ffmpeg';
+const ffprobe = process.env.WARD_ROUND_FFPROBE || 'ffprobe';
+const hasMediaTools = [ffmpeg, ffprobe].every(executable =>
+  spawnSync(executable, ['-version'], { windowsHide: true, timeout: 5000 }).status === 0);
 
 test('接近 15 秒且带音轨的合规视频可以添加水印，编码结果仍不超过 15 秒', {
-  skip: !existsSync(ffmpeg) || !existsSync(ffprobe),
+  skip: !hasMediaTools,
 }, t => {
   const { db, directory } = fixture(t);
   const input = path.join(directory, 'limit.mp4');
@@ -157,7 +159,7 @@ test('接近 15 秒且带音轨的合规视频可以添加水印，编码结果�
   assert.match(audio.stdout, /codec_name=aac/);
 });
 test('图片在服务端写入真实水印像素，PNG 和 JPEG 返回最终文件元信息', {
-  skip: !existsSync(ffmpeg) || !existsSync(ffprobe),
+  skip: !hasMediaTools,
 }, t => {
   const { db, directory } = fixture(t);
   const media = createMedia(db, { ffprobePath: ffprobe, ffmpegPath: ffmpeg });
@@ -203,7 +205,7 @@ test('图片在服务端写入真实水印像素，PNG 和 JPEG 返回最终文�
 });
 
 test('伪图片、过小画面、超像素图片和缺失工具处理失败后不遗留文件或记录', {
-  skip: !existsSync(ffmpeg) || !existsSync(ffprobe),
+  skip: !hasMediaTools,
 }, t => {
   const { db, directory } = fixture(t);
   const media = createMedia(db, { ffprobePath: ffprobe, ffmpegPath: ffmpeg });
@@ -227,7 +229,7 @@ test('伪图片、过小画面、超像素图片和缺失工具处理失败后�
 });
 
 test('真实 MP4 与 WebM 从服务端解析时长，篡改客户端时长无效', {
-  skip: !existsSync(ffmpeg) || !existsSync(ffprobe),
+  skip: !hasMediaTools,
 }, t => {
   const { db, directory } = fixture(t);
   const media = createMedia(db, { ffprobePath: ffprobe });

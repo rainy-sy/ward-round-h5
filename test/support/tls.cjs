@@ -6,9 +6,8 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 
 function createTestTls(directory) {
-  const candidates = [process.env.WARD_ROUND_TEST_OPENSSL,
-    'D:/anaconda3/Library/bin/openssl.exe',
-    'C:/Program Files/Git/usr/bin/openssl.exe', 'openssl'].filter(Boolean);
+  const candidates = [process.env.WARD_ROUND_TEST_OPENSSL, 'openssl',
+    'C:/Program Files/Git/usr/bin/openssl.exe'].filter(Boolean);
   const executable = candidates.find(candidate => {
     if (candidate.includes('/') && !existsSync(candidate)) return false;
     const result = spawnSync(candidate, ['version'], { windowsHide: true, encoding: 'utf8' });
