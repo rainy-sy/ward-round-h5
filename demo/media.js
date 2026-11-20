@@ -294,25 +294,49 @@
     return "无法启动录音，可添加已有音频。";
   }
 
-  function create(host, { onChange, watermark, remote = false, deptId, teacherId, recordId } = {}) {
+  function create(host, { onChange, watermark, remote = false, deptId, teacherId, recordId, reportLayout = false } = {}) {
     const panel = element("div", "media-editor field");
-    const hint = element("p", "muted media-hint");
-    hint.textContent = HINT_TEXT;
+    const hint = element("p", "muted media-hint", HINT_TEXT);
     const input = element("input", "media-file");
     input.type = "file";
     input.accept = "image/*,video/*,audio/*,.m4a,.ogg,.opus,.webm,.heic";
     input.multiple = true;
     input.setAttribute("aria-label", "添加图片、视频或音频");
+    const hasMicrophone = Boolean(globalThis.navigator?.mediaDevices?.getUserMedia && globalThis.MediaRecorder);
+    const blockedMicrophone = hasMicrophone ? "" : microphoneBlockedReason();
     const record = button("开始录音");
     const feedback = element("p", "media-feedback muted");
-    feedback.setAttribute("role", "status");
-    feedback.setAttribute("aria-live", "polite");
+    const recordingFeedback = reportLayout ? element("p", "media-feedback muted") : feedback;
+    for (const status of new Set([feedback, recordingFeedback])) status.setAttribute("role", "status");
     const items = element("ul", "media-drafts");
-    panel.append(input, record, hint, feedback, items);
+    const uploadItem = reportLayout ? element("li") : null;
+    if (reportLayout) {
+      panel.className = "media-editor report-media-editor";
+      record.classList.add("report-record-trigger");
+      const microphone = element("section", "card report-media-section");
+      microphone.append(element("h2", "", "内容录音"), record, recordingFeedback);
+      if (blockedMicrophone) microphone.append(element("p", "media-hint media-hint-warn", blockedMicrophone));
+      const attachments = element("section", "card report-media-section");
+      const picker = element("label", "report-upload-picker");
+      const plus = element("span", "report-upload-plus", "+");
+      plus.setAttribute("aria-hidden", "true");
+      picker.append(input, plus, element("span", "", "添加文件"));
+      uploadItem.append(picker);
+      items.append(uploadItem);
+      attachments.append(element("h2", "", "图片／视频／音频"), hint, items, feedback);
+      panel.append(microphone, attachments);
+    } else {
+      if (blockedMicrophone) {
+        hint.textContent = blockedMicrophone;
+        hint.classList.add("media-hint-warn");
+        feedback.textContent = "也可以点「选择文件」上传手机已录好的音频。";
+      }
+      panel.append(input, record, hint, feedback, items);
+    }
     host.replaceChildren(panel);
 
-    const hasMicrophone = Boolean(globalThis.navigator?.mediaDevices?.getUserMedia && globalThis.MediaRecorder);
     const drafts = [];
+    const previews = new Map();
     let fileQueue = null;
     let recorder = null;
     let requestPending = false;
@@ -323,23 +347,45 @@
     function update() {
       if (destroyed) return;
       input.disabled = saving || Boolean(fileQueue);
-      hint.textContent = hasMicrophone ? HINT_TEXT : microphoneBlockedReason();
-      hint.classList.toggle("media-hint-warn", !hasMicrophone);
       record.disabled = !hasMicrophone || saving || requestPending || stopping;
       record.textContent = requestPending ? "等待麦克风权限…" : stopping ? "正在保存录音…" : recorder ? "停止录音" : "开始录音";
-      items.replaceChildren(...drafts.map((draft, index) => {
+      record.classList.toggle("is-recording", Boolean(recorder));
+      const draftCards = drafts.map((draft, index) => {
         const item = element("li", "media-draft");
         const name = element("span", "media-name", `${draft.name} · ${sizeText(draft.blob.size)}`);
         const remove = button("移除");
         remove.disabled = saving;
         remove.setAttribute("aria-label", `移除 ${draft.name}`);
         remove.onclick = () => {
+          const preview = previews.get(draft);
+          if (preview) URL.revokeObjectURL(preview);
+          previews.delete(draft);
           drafts.splice(index, 1);
           update();
         };
+        if (reportLayout) {
+          const category = draft.type.split("/")[0];
+          const visual = element("span", "report-draft-visual", { image: "图片", video: "视频", audio: "音频" }[category]);
+          if (category === "image") {
+            if (!previews.has(draft)) previews.set(draft, URL.createObjectURL(draft.blob));
+            const image = element("img");
+            image.alt = "";
+            image.onerror = () => image.remove();
+            image.src = previews.get(draft);
+            visual.append(image);
+          }
+          name.title = name.textContent;
+          item.append(visual);
+        }
         item.append(name, remove);
         return item;
-      }));
+      });
+      if (uploadItem) {
+        items.querySelectorAll(".media-draft").forEach(item => item.remove());
+        uploadItem.before(...draftCards);
+      } else {
+        items.replaceChildren(...draftCards);
+      }
       onChange?.({ count: drafts.length, recording: Boolean(recorder), busy: Boolean(fileQueue || requestPending || stopping || saving) });
     }
 
@@ -377,7 +423,7 @@
 
       let stream;
       requestPending = true;
-      feedback.textContent = "";
+      recordingFeedback.textContent = "";
       update();
       try {
         stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
@@ -409,31 +455,30 @@
           recorder = null;
           stopping = false;
           if (failure) {
-            feedback.textContent = failure;
+            recordingFeedback.textContent = failure;
           } else if (bytes) {
             // 只保留主类型，避免 audio/webm;codecs=opus 这类带参数的类型影响服务端校验。
             const type = (active.mimeType || chunks[0].type || "audio/webm").split(";")[0].trim();
             const blob = new Blob(chunks, { type });
             drafts.push({ name: recordingName(type), type, blob });
-            feedback.textContent = "录音已加入待保存附件。";
+            recordingFeedback.textContent = "录音已加入待保存附件。";
           } else {
-            feedback.textContent = "录音没有内容，请重试或添加已有音频。";
+            recordingFeedback.textContent = "录音没有内容，请重试或添加已有音频。";
           }
           update();
         };
         active.start(500);
         recorder = active;
-        feedback.textContent = "正在录音，完成后点击「停止录音」。";
+        recordingFeedback.textContent = "正在录音";
       } catch (error) {
         if (stream) stopTracks(stream);
-        if (!destroyed) feedback.textContent = microphoneError(error);
+        if (!destroyed) recordingFeedback.textContent = microphoneError(error);
       } finally {
         requestPending = false;
         update();
       }
     };
 
-    if (!hasMicrophone) feedback.textContent = "也可以点「选择文件」上传手机已录好的音频。";
     queueMicrotask(update);
 
     return {
@@ -487,6 +532,8 @@
           if (recorder.state !== "inactive") recorder.stop();
           stopTracks(recorder.stream);
         }
+        previews.forEach(url => URL.revokeObjectURL(url));
+        previews.clear();
         drafts.length = 0;
         panel.remove();
       },

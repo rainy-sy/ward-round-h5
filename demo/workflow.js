@@ -49,6 +49,17 @@
     return task && (state.lateGrants || []).find(grant => grant.taskId === task.id && !grant.usedAt && Date.parse(grant.expiresAt) > now);
   }
 
+  function calendarContext(params, date) {
+    const { returnView, returnDate, day, from, to, deptId, teacherId, activityTypeId, status, calendar } = params;
+    if (!types.includes(returnView) && day !== '1') return {};
+    return { returnView, returnDate: returnDate || date, day, from, to, deptId, teacherId, activityTypeId, status, calendar };
+  }
+
+  function backToCalendar(app, type, params, date, fallback = {}) {
+    const { returnView, returnDate, ...filters } = calendarContext(params, date);
+    app.go(types.includes(returnView) ? returnView : type, returnDate ? { date: returnDate, ...filters } : fallback);
+  }
+
   function renderReport(host, params, app) {
     const state = app.state();
     const actor = app.actor();
@@ -75,42 +86,59 @@
     if (task && !['due', 'grace'].includes(app.store.status(task, state)) && !grant) {
       const recorded = state.records.find(record => !record.voidedAt && record.taskId === task.id);
       if (recorded) {
-        app.go('record', { id: recorded.id });
+        app.go('record', { id: recorded.id, ...calendarContext(params, task.date) });
         return;
       }
       return block(host, app, '当前时段无法上报', app.statusLabel(app.store.status(task, state)) + '。请核对任务日期和上报时段。', type);
     }
     const teachers = state.teachers.filter(teacher => teacher.deptId === actor.deptId && teacher.active !== false);
     const departments = state.departments;
-    const date = task ? task.date : (params.date || app.today());
+    const today = app.today();
+    const bedsideStart = type === 'bedside' ? task?.week || RoundStore.weekStart(today) : '';
+    const bedsideEnd = bedsideStart ? RoundStore.addDays(bedsideStart, 6) : '';
+    const latestDate = bedsideEnd && bedsideEnd < today ? bedsideEnd : today;
+    const date = bedsideStart
+      ? params.date >= bedsideStart && params.date <= latestDate ? params.date : latestDate
+      : task?.date || params.date || today;
     const requestId = global.crypto?.randomUUID?.() || Date.now() + '-' + Math.random().toString(36).slice(2);
-    const back = () => app.go(type, task || unscheduled ? { date } : {});
-    host.innerHTML = screen(app, '新建' + app.label(type) + '记录',
-      task ? '提交后更新对应的排班任务' : (unscheduled ? '无排班新建，标记为非查房日完成，不计入应查' : '作为一条独立的活动记录保存'), app.label(type))
-      + (unscheduled ? '<p class="grant-notice">当天没有本科室教学查房排班。这条记录会标记为「非查房日完成」，只计入记录数，不计入总共应查和完成率。</p>' : '')
+    const back = () => backToCalendar(app, type, params, date, task || unscheduled ? { date } : {});
+    const section = app.escape(app.label(type));
+    const fixedDate = type === 'teaching';
+    const automatic = ' <small class="report-auto">自动</small>';
+    host.innerHTML = '<header class="report-heading card">'
+      + '<button type="button" class="btn quiet" data-back aria-label="返回' + section + '">‹</button>'
+      + '<h1>新建' + section + '记录</h1></header>'
+      + (unscheduled ? '<p class="grant-notice">当天没有本科室教学查房排班，记录标记为「非查房日完成」，只计入记录数。</p>' : '')
       + (grant ? '<p class="grant-notice">教务已授权补报，有效至 ' + app.escape(when(grant.expiresAt))
         + '。授权原因 ' + app.escape(grant.reason) + '</p>' : '')
       + '<form id="ward-report-form" class="stack">'
-      + '<section class="card"><h2>活动信息</h2>'
-      + '<div class="field-grid">'
-      + '<label class="field"><span>科室</span><input readonly value="' + app.escape(name(departments, actor.deptId)) + '"></label>'
-      + '<label class="field"><span>上报人</span><input readonly value="' + app.escape(actor.name) + '"></label>'
-      + '<label class="field"><span>活动日期 *</span><input type="date" name="date" required value="' + app.escape(date) + '" max="' + app.today() + '"'
-      + (type === 'teaching' ? ' readonly' : '') + '></label>'
-      + '<label class="field"><span>带教教师 *</span><select name="teacherId" required><option value="">请选择</option>'
-      + optionList(app, teachers) + '</select></label></div>'
-      + (type === 'other' ? '<div class="field-grid">'
-        + '<label class="field"><span>活动类型 *</span><select name="activityTypeId" required><option value="">请选择</option>'
+      + '<div class="report-fields field-grid">'
+      + '<label class="card field"><span>科室' + automatic + '</span><input readonly value="' + app.escape(name(departments, actor.deptId)) + '"></label>'
+      + '<label class="card field"><span>带教教师 <b class="report-required" aria-hidden="true">*</b></span><select name="teacherId" required><option value="">请选择</option>'
+      + optionList(app, teachers) + '</select></label>'
+      + '<label class="card field"><span>日期' + (fixedDate ? automatic : ' <b class="report-required" aria-hidden="true">*</b>')
+      + '</span><input type="date" name="date" required value="' + app.escape(date) + '" max="' + latestDate + '"'
+      + (bedsideStart ? ' min="' + bedsideStart + '"' : '')
+      + (fixedDate ? ' readonly' : '') + '></label>'
+      + '<label class="card field"><span>上报人' + automatic + '</span><input readonly value="' + app.escape(actor.name) + '"></label></div>'
+      + (type === 'other' ? '<div class="report-fields field-grid">'
+        + '<label class="card field"><span>活动类型 <b class="report-required" aria-hidden="true">*</b></span><select name="activityTypeId" required><option value="">请选择</option>'
         + optionList(app, state.activityTypes.filter(item => item.active !== false)) + '</select></label>'
-        + '<label class="field"><span>参与人员 *</span><input name="participants" maxlength="240" required placeholder="填写参与人员"></label></div>' : '')
-      + '<label class="field"><span>主题 *</span><input name="topic" maxlength="100" required placeholder="输入本次查房或教学主题"></label>'
-      + '<label class="field"><span>活动说明</span><textarea name="notes" rows="3" maxlength="2000" placeholder="可填写讨论要点或补充说明"></textarea></label></section>'
-      + '<section class="card"><h2>现场材料</h2><p class="muted">添加照片、视频、音频或直接录音。</p><div id="ward-media"></div></section>'
-      + '<section class="flow-submit card"><p id="ward-report-error" class="flow-error" role="alert" hidden></p>'
+        + '<label class="card field"><span>参与人员 <b class="report-required" aria-hidden="true">*</b></span><input name="participants" maxlength="240" required placeholder="填写参与人员"></label></div>' : '')
+      + '<label class="card field"><span>主题 <b class="report-required" aria-hidden="true">*</b></span>'
+      + '<input name="topic" maxlength="100" required placeholder="输入本次查房或教学主题"></label>'
+      + '<div id="ward-media"></div>'
+      + '<details class="card report-notes"><summary>活动说明（选填）</summary>'
+      + '<label class="field"><textarea aria-label="活动说明" name="notes" rows="3" maxlength="2000" placeholder="填写讨论要点或补充说明"></textarea></label></details>'
+      + '<section class="flow-submit"><p id="ward-report-error" class="flow-error" role="alert" hidden></p>'
       + '<button class="btn primary" type="submit">提交记录</button></section></form>';
 
     host.querySelector('[data-back]').onclick = back;
     const form = host.querySelector('form');
+    if (teachers.some(teacher => teacher.id === params.teacherId)) form.elements.teacherId.value = params.teacherId;
+    if (type === 'other' && state.activityTypes.some(item => item.id === params.activityTypeId && item.active !== false)) {
+      form.elements.activityTypeId.value = params.activityTypeId;
+    }
     const button = form.querySelector('[type="submit"]');
     const error = form.querySelector('#ward-report-error');
     let busy = false;
@@ -121,6 +149,7 @@
     const updateButton = () => { button.disabled = busy || recording || pendingMedia; };
     const media = RoundMedia.create(form.querySelector('#ward-media'), {
       ...mediaOptions,
+      reportLayout: true,
       teacherId: () => form.elements.teacherId.value,
       onChange(next) {
         recording = next.recording;
@@ -164,7 +193,7 @@
         }
         if (app.isCurrent() && form.isConnected) {
           app.toast('记录已保存');
-          app.go('record', { id: record.id });
+          app.go('record', { id: record.id, ...calendarContext(params, date) });
         }
       } catch (cause) {
         if (!app.isCurrent() || app.handleError(cause)) return;
@@ -210,7 +239,7 @@
     }).join('') + '</div></section>';
   }
 
-  function renderRecordEdit(host, record, state, app) {
+  function renderRecordEdit(host, record, state, app, recordQuery) {
     const teachers = state.teachers.filter(teacher => teacher.deptId === record.deptId && teacher.active !== false && teacher.id !== record.teacherId);
     if (record.teacherId) teachers.unshift({ id: record.teacherId, name: RoundStore.recordTeacherName(state, record) || '原带教教师' });
     const planned = record.type === 'teaching' && record.taskId;
@@ -231,7 +260,7 @@
       + '<label class="check-field"><input type="checkbox" name="replaceAttachments"> 替换全部现场材料</label>'
       + '<div data-replacement hidden><p class="muted">保存后以本次所选材料替换当前附件，留空将清空附件。</p><div id="edit-media"></div></div></section>'
       + '<section class="card stack"><p class="flow-error" role="alert" hidden></p><button type="submit" class="btn primary">保存更正</button></section></form>';
-    host.querySelector('[data-back]').onclick = () => app.go('record', { id: record.id });
+    host.querySelector('[data-back]').onclick = () => app.go('record', recordQuery);
     const form = host.querySelector('form');
     form.elements.teacherId.value = record.teacherId;
     if (record.type === 'other') form.elements.activityTypeId.value = record.activityTypeId;
@@ -273,7 +302,7 @@
         uploaded = uploaded.filter(item => !retained.has(item.id));
         if (app.isCurrent()) {
           app.toast('记录已更正');
-          app.go('record', { id: record.id });
+          app.go('record', recordQuery);
         }
       } catch (error) {
         if (app.isCurrent() && !app.handleError(error)) {
@@ -298,7 +327,8 @@
     if (!record || (actor.role !== 'admin' && actor.deptId !== record.deptId)) {
       return block(host, app, '无法查看记录', '请从当前身份可以查看的活动列表打开。');
     }
-    if (params.edit === '1' && app.remote && !record.voidedAt) return renderRecordEdit(host, record, state, app);
+    const recordQuery = { id: record.id, ...calendarContext(params, record.date) };
+    if (params.edit === '1' && app.remote && !record.voidedAt) return renderRecordEdit(host, record, state, app, recordQuery);
     const task = state.tasks.find(item => item.id === record.taskId);
     const memo = record.memo || {};
     const memoStatus = { draft: '草稿', confirmed: '已确认' };
@@ -346,10 +376,10 @@
         + '<p class="muted">撤销后从有效记录数和任务完成状态中移除，并保留详情和操作日志。</p>'
         + '<label class="field"><span>撤销原因</span><input name="reason" maxlength="1000" required></label>'
         + '<p class="flow-error" role="alert" hidden></p><button type="submit" class="btn danger">撤销记录</button></form></section>' : '') + '</div>';
-    host.querySelector('[data-back]').onclick = () => app.go(record.type, { date: record.date });
+    host.querySelector('[data-back]').onclick = () => backToCalendar(app, record.type, params, record.date, { date: record.date });
     host.querySelector('[data-stats]').onclick = () => app.go('statistics', { type: record.type });
     const editButton = host.querySelector('[data-edit]');
-    if (editButton) editButton.onclick = () => app.go('record', { id: record.id, edit: '1' });
+    if (editButton) editButton.onclick = () => app.go('record', { ...recordQuery, edit: '1' });
     const releaseMedia = RoundMedia.render(host.querySelector('#record-media'), record.attachments, { remote: app.remote });
     const form = host.querySelector('#memo-form');
     const message = form.querySelector('[data-memo-error]');
@@ -385,7 +415,7 @@
         });
         if (!app.isCurrent()) return;
         app.toast(status === 'confirmed' ? '纪要已确认' : '纪要草稿已保存');
-        app.go('record', { id: record.id });
+        app.go('record', recordQuery);
       } catch (error) {
         if (app.isCurrent() && !app.handleError(error)) showError(error.message);
       } finally {
@@ -406,7 +436,7 @@
         await app.store.voidRecord(record.id, { reason });
         if (app.isCurrent()) {
           app.toast('记录已撤销');
-          app.go('record', { id: record.id });
+          app.go('record', recordQuery);
         }
       } catch (error) {
         if (app.isCurrent() && !app.handleError(error)) {
@@ -433,15 +463,40 @@
       + (record.memo?.text || record.memo?.transcript ? '<small>' + app.escape((record.memo.text || record.memo.transcript).slice(0, 100)) + '</small>' : '') + '</span><span>›</span></button></li>';
   }
 
-  function renderStatistics(host, params, app) {
-    const type = types.includes(params.type) ? params.type : 'teaching';
-    const today = app.today();
+  function statisticPeriods(today) {
     const year = Number(today.slice(0, 4));
     const month = Number(today.slice(5, 7));
-    const monthEnd = new Date(Date.UTC(year, month, 0)).toISOString().slice(0, 10);
+    const weekStart = RoundStore.weekStart(today);
+    const quarterStart = Math.floor((month - 1) / 3) * 3 + 1;
+    const endOfMonth = value => new Date(Date.UTC(year, value, 0)).toISOString().slice(0, 10);
+    return [
+      { id: 'week', label: '本周', from: weekStart, to: RoundStore.addDays(weekStart, 6) },
+      { id: 'month', label: '本月', from: today.slice(0, 7) + '-01', to: endOfMonth(month) },
+      { id: 'quarter', label: '本季度', from: year + '-' + String(quarterStart).padStart(2, '0') + '-01', to: endOfMonth(quarterStart + 2) },
+      { id: 'year', label: '本年', from: year + '-01-01', to: year + '-12-31' }
+    ];
+  }
+
+  function statisticValue(row, key) {
+    if (key === 'fullRate') return rate(row.done, row.total);
+    if (key === 'expiredRate') return rate(row.endedDone, row.ended);
+    if (key === 'planRate') return rate(row.planDone, row.planTarget);
+    if (key === 'share') return row.share < 0 ? '—' : Math.round(row.share * 100) + '%';
+    return row[key];
+  }
+
+  function statisticMetrics(metrics) {
+    return '<div class="flow-metrics">' + metrics.map(([label, value, color]) => '<div class="flow-metric'
+      + (color ? ' ' + color : '') + '"><strong>' + value + '</strong><span>' + label + '</span></div>').join('') + '</div>';
+  }
+
+  function renderStatistics(host, params, app) {
+    const type = types.includes(params.type) ? params.type : 'teaching';
+    const periods = statisticPeriods(app.today());
+    const month = periods.find(period => period.id === 'month');
     const validDate = value => /^\d{4}-\d{2}-\d{2}$/.test(value || '') && Number.isFinite(Date.parse(value));
-    const from = validDate(params.from) ? params.from : today.slice(0, 7) + '-01';
-    const to = validDate(params.to) && params.to >= from ? params.to : (monthEnd >= from ? monthEnd : from);
+    const from = validDate(params.from) ? params.from : month.from;
+    const to = validDate(params.to) && params.to >= from ? params.to : (month.to >= from ? month.to : from);
     let state = app.state();
     if (scheduled.has(type)) {
       app.store.ensureTasks(from, to);
@@ -455,6 +510,7 @@
     const teacher = teachers.find(item => item.id === params.teacherId);
     const activity = state.activityTypes.find(item => item.id === params.activityTypeId);
     const taskMetrics = scheduled.has(type) && !teacher;
+    const participationMetrics = !scheduled.has(type);
     const asOf = state.asOf || new Date().toISOString();
     const asOfTime = Date.parse(asOf);
     const expired = task => {
@@ -469,6 +525,7 @@
         (!teacher || record.teacherId === teacher.id) &&
         (type !== 'other' || !activity || record.activityTypeId === activity.id));
       const tasks = state.tasks.filter(task => task.type === type && task.deptId === department.id &&
+        task.active !== false && !task.cancelledAt &&
         inPeriod(type === 'bedside' ? task.week : task.date, from, to))
         .map(task => ({ ...task, status: app.store.status(task, state) }));
       const done = task => ['done', 'late'].includes(task.status);
@@ -485,17 +542,24 @@
         ended: ended.length, endedDone: ended.filter(done).length,
         fullRate: tasks.length ? tasks.filter(done).length / tasks.length : -1,
         expiredRate: ended.length ? ended.filter(done).length / ended.length : -1,
-        count: records.length, planTarget, planDone, planRate: planTarget ? planDone / planTarget : -1
+        count: records.length, teachers: RoundStore.recordTeacherCount(records),
+        planTarget, planDone, planRate: planTarget ? planDone / planTarget : -1
       };
     });
+    const recordTotal = scoped.reduce((count, row) => count + row.count, 0);
+    if (participationMetrics) {
+      for (const row of scoped) row.share = recordTotal ? row.count / recordTotal : -1;
+    }
     const allColumns = taskMetrics
       ? [
         { key: 'department', title: '科室' }, { key: 'total', title: '应做' },
-        { key: 'done', title: '完成' }, { key: 'wait', title: '等待' },
-        { key: 'missed', title: '逾期' }, { key: 'fullRate', title: '周期进度' },
+        { key: 'done', title: '完成' }, { key: 'missed', title: '逾期' },
+        { key: 'wait', title: '等待' }, { key: 'fullRate', title: '周期进度' },
         { key: 'expiredRate', title: '到期完成率' }, { key: 'count', title: '记录数' }
       ]
-      : [{ key: 'department', title: '科室' }, { key: 'count', title: '记录数' }, ...(type === 'other' && !teacher ? [
+      : [{ key: 'department', title: '科室' }, { key: 'count', title: '记录数' }, ...(participationMetrics ? [
+        { key: 'teachers', title: '参与教师' }, { key: 'share', title: '占比' }
+      ] : []), ...(type === 'other' && !teacher ? [
         { key: 'planTarget', title: '计划次数' }, { key: 'planDone', title: '计划内完成' }, { key: 'planRate', title: '计划达成率' }
       ] : [])];
     const wantedSort = params.sort === 'rate' ? 'fullRate' : params.sort;
@@ -508,21 +572,39 @@
       return direction === 'asc' ? difference : -difference;
     });
     const sum = key => scoped.reduce((total, row) => total + row[key], 0);
-    const totals = { total: sum('total'), done: sum('done'), late: sum('late'), missed: sum('missed'),
-      wait: sum('wait'), ended: sum('ended'), endedDone: sum('endedDone'), records: sum('count') };
-    const metrics = [['有效记录数', totals.records], ['参与科室', scoped.filter(row => row.count).length]];
-    if (type === 'other' && !teacher) metrics.push(['计划次数', sum('planTarget')], ['计划内完成', sum('planDone')], ['计划达成率', rate(sum('planDone'), sum('planTarget'))]);
-    if (taskMetrics) metrics.unshift(
-      [type === 'bedside' ? '应做科室周' : '整周期应查', totals.total],
-      [type === 'bedside' ? '达标科室周' : '已完成含补报', totals.done],
-      ['整周期完成进度', rate(totals.done, totals.total)],
-      ['已到期任务完成率', rate(totals.endedDone, totals.ended)],
-      ['已到期应做', totals.ended], ['逾期未完成', totals.missed]
-    );
+    const totals = Object.fromEntries(['total', 'done', 'missed', 'wait', 'ended', 'endedDone', 'planTarget', 'planDone']
+      .map(key => [key, sum(key)]));
+    const records = scoped.flatMap(row => row.records).sort((a, b) => b.submittedAt.localeCompare(a.submittedAt));
+    totals.count = recordTotal;
+    if (participationMetrics) {
+      totals.teachers = RoundStore.recordTeacherCount(records);
+      totals.share = recordTotal ? 1 : -1;
+    }
+    const lead = taskMetrics ? ['整周期完成进度', statisticValue(totals, 'fullRate')] : ['有效记录数', totals.count];
+    const participation = ['参与科室', scoped.filter(row => row.count).length];
+    const metrics = taskMetrics
+      ? [
+        [type === 'bedside' ? '应做科室周' : '整周期应查', totals.total],
+        [type === 'bedside' ? '达标科室周' : '已完成含补报', totals.done, 'green'],
+        ['逾期未完成', totals.missed, 'red']
+      ]
+      : [participation, ...(participationMetrics ? [['参与教师', totals.teachers, 'green']] : []), ...(type === 'other' && !teacher
+        ? [['计划次数', totals.planTarget], ['计划内完成', totals.planDone, 'green'],
+          ['计划达成率', statisticValue(totals, 'planRate')]] : [])];
+    const details = taskMetrics ? [
+      ['已到期任务完成率', statisticValue(totals, 'expiredRate')], ['已到期应做', totals.ended],
+      ['有效记录数', totals.count], participation
+    ] : [];
     const nextParams = { ...params, type, from, to, deptId: active?.id, teacherId: teacher?.id,
       activityTypeId: type === 'other' ? activity?.id : undefined, sort, dir: direction };
-    const controls = types.map(item => '<button type="button" class="btn ' + (item === type ? 'primary' : 'secondary')
-      + '" data-type="' + item + '">' + app.escape(app.label(item)) + '</button>').join('');
+    const tabLabels = new Map([['非教学日查房', '非教学日'], ['其他教学活动', '其他活动']]);
+    const controls = types.map(item => {
+      const label = app.label(item);
+      return '<button type="button" data-type="' + item + '" aria-pressed="' + (item === type) + '" title="' + app.escape(label)
+        + '">' + app.escape(tabLabels.get(label) || label) + '</button>';
+    }).join('');
+    const periodButtons = periods.map(period => '<button type="button" data-stat-period="' + period.id
+      + '" aria-pressed="' + (from === period.from && to === period.to) + '">' + period.label + '</button>').join('');
     const columns = allColumns.map(column => '<th scope="col" aria-sort="'
       + (column.key === sort ? (direction === 'asc' ? 'ascending' : 'descending') : 'none')
       + '"><button type="button" class="table-sort" data-sort="' + column.key + '">' + column.title
@@ -530,34 +612,43 @@
     const rows = scoped.map(row => '<tr>' + allColumns.map(column => {
       if (column.key === 'department') return '<th scope="row"><button type="button" class="flow-inline" data-dept="'
         + app.escape(row.department.id) + '">' + app.escape(row.department.name) + '</button></th>';
-      const value = column.key === 'fullRate' ? rate(row.done, row.total)
-        : column.key === 'expiredRate' ? rate(row.endedDone, row.ended) : column.key === 'planRate' ? rate(row.planDone, row.planTarget) : row[column.key];
-      return '<td>' + value + '</td>';
+      return '<td>' + statisticValue(row, column.key) + '</td>';
     }).join('') + '</tr>').join('');
-    const records = scoped.flatMap(row => row.records).sort((a, b) => b.submittedAt.localeCompare(a.submittedAt));
+    const footer = '<tr><th scope="row">合计</th>' + allColumns.slice(1)
+      .map(column => '<td>' + statisticValue(totals, column.key) + '</td>').join('') + '</tr>';
     const drill = active ? scoped[0] : null;
-    host.innerHTML = screen(app, '数据统计', '按活动日期筛选有效记录，按计划所属周期查询任务。')
-      + '<div class="stack"><div class="flow-tabs" aria-label="业务类型">' + controls + '</div>'
-      + '<form class="card flow-filters"><div class="field-grid">'
-      + '<label class="field"><span>开始日期</span><input type="date" name="from" value="' + from + '" required></label>'
-      + '<label class="field"><span>结束日期</span><input type="date" name="to" value="' + to + '" required></label>'
+    const filterSummary = [active?.name, teacher?.name, type === 'other' ? activity?.name : undefined].filter(Boolean).join(' · ');
+    const teacherOptions = options => '<option value="">全部教师</option>' + optionList(app, options);
+    host.innerHTML = '<div class="stack stats-dashboard"><div class="card stats-controls">'
+      + '<header class="stats-heading"><button type="button" data-back aria-label="返回工作台">‹</button><h1>数据统计</h1></header>'
+      + '<div class="flow-tabs" role="group" aria-label="业务类型">' + controls + '</div>'
+      + '<form class="stats-filters"><div class="stats-periods" role="group" aria-label="统计周期">' + periodButtons + '</div>'
+      + '<div class="stats-date-row">'
+      + '<input type="date" name="from" aria-label="开始日期" value="' + from + '" required>'
+      + '<span>至</span><input type="date" name="to" aria-label="结束日期" value="' + to + '" required>'
+      + '<button class="btn secondary" type="submit">查询</button></div>'
+      + '<details class="stats-advanced"><summary>更多筛选' + (filterSummary ? '<span>' + app.escape(filterSummary) + '</span>' : '') + '</summary>'
+      + '<div class="field-grid">'
       + '<label class="field"><span>科室</span><select name="deptId"><option value="">全部可查看科室</option>' + optionList(app, departments) + '</select></label>'
-      + '<label class="field"><span>记录教师</span><select name="teacherId"><option value="">全部教师</option>'
-      + optionList(app, teachers) + '</select></label>'
+      + '<label class="field"><span>记录教师</span><select name="teacherId">' + teacherOptions(teachers) + '</select></label>'
       + (type === 'other' ? '<label class="field"><span>活动类型</span><select name="activityTypeId"><option value="">全部类型</option>'
         + optionList(app, state.activityTypes) + '</select></label>' : '')
-      + '</div><button class="btn secondary" type="submit">查询</button><p class="flow-error" role="alert" hidden></p></form>'
-      + '<p class="muted">统计截至 ' + app.escape(when(asOf)) + (app.remote ? '（服务器时间）' : '（浏览器时间）') + '</p>'
-      + (app.remote ? '<div class="form-actions"><a class="btn secondary" href="' + app.escape(RoundInsights.exportLink(nextParams)) + '">导出 Excel</a></div>' : '')
-      + (teacher ? '<p class="filter-note">教师条件筛选实际记录。排班未分配到教师，当前视图仅统计记录数。</p>' : '')
-      + (type === 'other' ? '<p class="muted">计划指标计算查询范围完整覆盖且目标大于 0 的启用计划。计划内完成按该科室、类型及计划起止日期计数。</p>' : '')
-      + '<div class="flow-metrics">' + metrics.map(([label, value]) => '<div class="card flow-metric"><strong>'
-        + value + '</strong><span>' + label + '</span></div>').join('') + '</div>'
-      + (taskMetrics ? '<section class="card"><h2>统计口径</h2><p class="muted">整周期进度为已完成（含补报）÷所选周期全部应做任务。已到期完成率仅计算截至统计时点已结束提交窗口的任务，含常规补报期。'
-        + (type === 'bedside' ? '床头带教按周开始日期筛选，一科室一周计一项任务。' : '') + '</p></section>' : '')
-      + '<section class="card"><div class="card-head"><h2>科室明细</h2><span class="pill gray">点击表头排序</span></div>'
+      + '</div></details><p class="flow-error" role="alert" hidden></p></form></div>'
+      + '<section class="card stats-overview"><div class="stats-lead"><strong>' + lead[1] + '</strong><h2>' + lead[0] + '</h2></div>'
+      + statisticMetrics(metrics) + '</section>'
+      + '<section class="card stats-departments"><div class="card-head"><h2>科室明细</h2>'
+      + (app.remote ? '<a class="btn secondary" href="' + app.escape(RoundInsights.exportLink(nextParams)) + '">导出 Excel</a>' : '') + '</div>'
       + '<div class="flow-table-scroll"><table class="flow-table"><thead><tr>' + columns
-      + '</tr></thead><tbody>' + rows + '</tbody></table></div></section>'
+      + '</tr></thead><tbody>' + rows + '</tbody><tfoot>' + footer + '</tfoot></table></div></section>'
+      + '<details class="card stats-method"><summary>统计口径</summary><p class="muted">统计截至 ' + app.escape(when(asOf))
+      + (app.remote ? '（服务器时间）' : '（浏览器时间）') + '</p>'
+      + '<p class="muted">记录按活动日期筛选，任务按计划所属周期查询。'
+      + (taskMetrics ? '整周期进度为已完成（含补报）÷所选周期全部应做任务。已到期完成率仅计算截至统计时点已结束提交窗口的任务，含常规补报期。' : '')
+      + (taskMetrics && type === 'bedside' ? '床头带教按周开始日期筛选，一科室一周计一项任务。' : '')
+      + (teacher ? '教师筛选按实际记录计算，排班按科室统计。' : '')
+      + (participationMetrics ? '参与教师按有效记录中的带教教师去重，科室占比按当前筛选范围内的记录总数计算。' : '')
+      + (type === 'other' && !teacher ? '计划指标计算查询范围完整覆盖且目标大于 0 的启用计划。计划内完成按该科室、类型及计划起止日期计数。' : '')
+      + '</p>' + (details.length ? statisticMetrics(details) : '') + '</details>'
       + '<section class="card" data-trend></section>'
       + (drill && taskMetrics ? '<section class="card"><h2>' + app.escape(active.name) + '任务</h2>'
         + (drill.tasks.length ? '<ul class="flow-list">' + drill.tasks.map(task => '<li class="flow-task-line"><span>'
@@ -577,18 +668,30 @@
     filters.elements.deptId.value = active?.id || '';
     filters.elements.teacherId.value = teacher?.id || '';
     if (type === 'other') filters.elements.activityTypeId.value = activity?.id || '';
-    filters.elements.deptId.onchange = () => { filters.elements.teacherId.value = ''; };
-    filters.addEventListener('submit', event => {
-      event.preventDefault();
-      const next = Object.fromEntries(new FormData(filters));
+    filters.elements.deptId.onchange = () => {
+      filters.elements.teacherId.innerHTML = teacherOptions(RoundStore.recordTeacherOptions(state, filters.elements.deptId.value));
+    };
+    const query = (range = {}) => {
+      const next = { ...Object.fromEntries(new FormData(filters)), ...range };
+      const error = filters.querySelector('[role="alert"]');
       const tooLong = app.remote && Date.parse(next.to) - Date.parse(next.from) >= 366 * 86_400_000;
       if (next.from > next.to || tooLong) {
-        const error = filters.querySelector('[role="alert"]');
         error.textContent = tooLong ? '一次最多查询 366 天。' : '结束日期应晚于或等于开始日期。';
         error.hidden = false;
         return;
       }
+      error.hidden = true;
       app.go('statistics', { ...next, type, sort, dir: direction });
+    };
+    for (const button of host.querySelectorAll('[data-stat-period]')) {
+      button.onclick = () => {
+        const preset = periods.find(period => period.id === button.dataset.statPeriod);
+        query({ from: preset.from, to: preset.to });
+      };
+    }
+    filters.addEventListener('submit', event => {
+      event.preventDefault();
+      query();
     });
     return releaseList;
   }

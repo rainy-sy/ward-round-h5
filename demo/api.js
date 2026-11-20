@@ -2,15 +2,16 @@
   'use strict';
 
   async function request(path, options = {}) {
-    const { body, ...rest } = options;
+    const { body, archive, ...rest } = options;
     const headers = { Accept: 'application/json' };
     if (body !== undefined) headers['Content-Type'] = 'application/json';
+    if (archive !== undefined) headers['Content-Type'] = 'application/gzip';
 
     let response;
     try {
       response = await fetch('/api' + path, {
         ...rest, credentials: 'same-origin', headers,
-        body: body === undefined ? undefined : JSON.stringify(body)
+        body: archive ?? (body === undefined ? undefined : JSON.stringify(body))
       });
     } catch (cause) {
       if (cause.name === 'AbortError') throw cause;
@@ -62,6 +63,7 @@
       records: query => request('/records?' + new URLSearchParams(Object.entries(query).filter(([, value]) => value !== undefined && value !== ''))),
       backups: () => request('/backups'),
       createBackup: () => request('/backups', { method: 'POST', body: {} }),
+      importBackup: archive => request('/backups/import', { method: 'POST', archive }),
       restoreBackup: (id, confirmation) => request('/backups/' + encodeURIComponent(id) + '/restore', { method: 'POST', body: { confirmation } }),
       saveUser: body => request('/users', { method: 'POST', body }),
       submit: body => request('/records', { method: 'POST', body }),

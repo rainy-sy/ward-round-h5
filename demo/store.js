@@ -63,6 +63,10 @@
     return [...options.values()];
   }
 
+  function recordTeacherCount(records) {
+    return new Set(records.map(record => record.teacherId).filter(Boolean)).size;
+  }
+
   function activityPlanProgress(plans, records) {
     let target = 0;
     let completed = 0;
@@ -126,18 +130,36 @@
       : task.date >= from && task.date <= to;
   }
 
+  function ruleChangeDate(type, date) {
+    return type === 'bedside' ? addDays(weekStart(date), 7) : addDays(date, 1);
+  }
+
+  function ruleGenerationStart(rule) {
+    return rule.generateFrom && rule.generateFrom > rule.startDate ? rule.generateFrom : rule.startDate;
+  }
+
+  function preserveRulePeriod(rule, history, date) {
+    if (!rule?.active) return;
+    const generateUntil = ruleChangeDate(rule.type, date);
+    if (ruleGenerationStart(rule) >= generateUntil) return;
+    const { id, type, deptId, weekday, startDate, generateFrom } = rule;
+    history.push({ id, type, deptId, weekday, startDate, generateFrom, generateUntil });
+  }
+
   function makeTasks(state, from, to) {
     const taskIds = new Set(state.tasks.map((task) => task.id));
-    for (const rule of state.rules.filter((item) => item.active)) {
+    // A newly backdated rule must not replace the original task for an already closed period.
+    const historical = state.rules.flatMap(rule => rule.history || []);
+    for (const rule of [...historical, ...state.rules.filter(item => item.active)]) {
       const isBedside = rule.type === 'bedside';
       const rangeStart = isBedside ? weekStart(from) : from;
       const rangeEnd = isBedside ? addDays(weekStart(to), 6) : to;
-      const start = rule.generateFrom && rule.generateFrom > rule.startDate ? rule.generateFrom : rule.startDate;
+      const start = ruleGenerationStart(rule);
       const nextDate = rangeStart > start ? rangeStart : start;
       const firstDate = addDays(nextDate, (rule.weekday - weekday(nextDate) + 7) % 7);
       const anchor = dateStart(weekStart(rule.startDate));
 
-      for (let date = firstDate; date <= rangeEnd; date = addDays(date, 7)) {
+      for (let date = firstDate; date <= rangeEnd && (!rule.generateUntil || date < rule.generateUntil); date = addDays(date, 7)) {
         const week = weekStart(date);
         const weeksSinceAnchor = (dateStart(week) - anchor) / (dayMilliseconds * 7);
         if (!isBedside && weeksSinceAnchor % 2 !== 0) continue;
@@ -207,7 +229,7 @@
         active: true
       }
     ];
-    const state = { sequence: 0, departments, users, teachers, activityTypes, rules, tasks: [], records: [] };
+    const state = { sequence: 0, departments, users, teachers, activityTypes, rules, tasks: [], records: [], ruleHistoryVersion: 1 };
     makeTasks(state, addDays(date, -35), addDays(date, 56));
     return state;
   }
@@ -238,7 +260,7 @@
     });
   }
 
-  function create(storage, clock = () => new Date()) {
+  function create(storage, clock = () => new Date(), readPreviousRuleChanges = () => []) {
     function timestamp() {
       const value = new Date(clock()).getTime();
       assert(Number.isFinite(value), '当前时间无效。');
@@ -265,11 +287,22 @@
         write(state);
         return state;
       }
+      let state;
       try {
-        return JSON.parse(raw);
+        state = JSON.parse(raw);
       } catch (error) {
         throw new Error('本地演示数据无法读取。', { cause: error });
       }
+      if (!state.ruleHistoryVersion) {
+        const rules = new Map(state.rules.map(rule => [rule.id, rule]));
+        for (const { before, date } of readPreviousRuleChanges()) {
+          const rule = rules.get(before?.id);
+          if (rule) preserveRulePeriod(before, rule.history ??= [], date);
+        }
+        state.ruleHistoryVersion = 1;
+        write(state);
+      }
+      return state;
     }
 
     function ensureTasks(from, to) {
@@ -315,7 +348,10 @@
         active: true
       };
       if (existing) {
-        rule.generateFrom = input.type === 'bedside' ? addDays(weekStart(date), 7) : addDays(date, 1);
+        rule.generateFrom = ruleChangeDate(input.type, date);
+        const history = existing.history || [];
+        preserveRulePeriod(existing, history, date);
+        if (history.length) rule.history = history;
         removeUpcomingTasks(state, existing.id, date);
         state.rules[state.rules.indexOf(existing)] = rule;
       } else {
@@ -331,8 +367,10 @@
       const rule = state.rules.find((item) => item.id === id);
       assert(rule, '找不到这条排班规则。', 404, 'RULE_NOT_FOUND');
       if (rule.active) {
+        const date = today(timestamp());
+        preserveRulePeriod(rule, rule.history ??= [], date);
         rule.active = false;
-        removeUpcomingTasks(state, id, today(timestamp()));
+        removeUpcomingTasks(state, id, date);
         write(state);
       }
       return rule;
@@ -480,6 +518,7 @@
     statusInfo,
     recordTeacherName,
     recordTeacherOptions,
+    recordTeacherCount,
     activityPlanProgress,
     validateAttachments
   };

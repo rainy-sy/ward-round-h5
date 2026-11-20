@@ -240,17 +240,20 @@ function requestHandler(data, media, network) {
       data.db.exec('COMMIT'); return attachment;
     } catch (error) { if (data.db.isTransaction) data.db.exec('ROLLBACK'); throw error; }
   }});
-  const backups = createBackups({ db: data.db, directory: network.dataDirectory, authorize: data.authorizeAdmin, audit: data.auditBackup });
-  network.closeServices = () => backups.close?.();
+  const backups = createBackups({
+    db: data.db, directory: network.dataDirectory, authorize: data.authorizeAdmin, audit: data.auditBackup, clock: network.clock,
+    validateRestore: () => validateEntryAccounts(data, network, true)
+  });
   const intervalHours = Number(process.env.WARD_ROUND_BACKUP_HOURS ?? 24);
-  if (Number.isFinite(intervalHours) && intervalHours > 0 && intervalHours <= 720) {
-    const timer = setInterval(() => {
-      try {
-        const actor = data.read().users.find(user => user.active !== false && user.role === 'admin');
-        if (actor) backups.create(actor);
-      } catch (error) { console.error('自动备份失败：' + error.message); }
-    }, Math.max(60000, intervalHours * 3600000));
-    timer.unref(); network.closeServices = () => { clearInterval(timer); backups.close?.(); };
+  const backupInterval = Number.isFinite(intervalHours) && intervalHours > 0 && intervalHours <= 720
+    ? Math.max(60000, intervalHours * 3600000) : 0;
+  let backupTimer;
+  function checkBackup() {
+    try {
+      const actor = data.read().users.find(user => user.active !== false && user.role === 'admin'
+        && data.db.prepare('SELECT 1 FROM app_credentials WHERE user_id=?').get(user.id));
+      if (actor) backups.createIfDue(actor, backupInterval);
+    } catch (error) { console.error('自动备份失败：' + error.message); }
   }
   const scheduler = createReminderScheduler({ intervalMs: network.reminderIntervalMs, now: network.clock,
     run(actor) {
@@ -261,9 +264,14 @@ function requestHandler(data, media, network) {
     },
     onError: error => console.error('自动检查提醒失败：' + error.message)
   });
-  const closeBackups = network.closeServices;
-  network.closeServices = () => { scheduler.close(); closeBackups?.(); };
-  network.startServices = () => scheduler.start();
+  network.closeServices = () => { scheduler.close(); clearInterval(backupTimer); backups.close(); };
+  network.startServices = async () => {
+    await scheduler.start();
+    if (!backupInterval) return;
+    checkBackup();
+    backupTimer = setInterval(checkBackup, Math.min(backupInterval, 60 * 60 * 1000));
+    backupTimer.unref();
+  };
   function checkLoginRate(request) {
     const address = request.socket.remoteAddress;
     const now = Date.now();
@@ -391,10 +399,18 @@ function requestHandler(data, media, network) {
       }
       if (route === '/api/backups' && method === 'GET') return json(response, 200, { backups: backups.list(actor) });
       if (route === '/api/backups' && method === 'POST') return json(response, 201, backups.create(actor));
+      if (route === '/api/backups/import' && method === 'POST') {
+        data.authorizeAdmin(actor);
+        if (request.headers['content-type']?.split(';')[0].trim().toLowerCase() !== 'application/gzip') {
+          throw fault(415, '请选择系统下载的 .json.gz 备份文件。');
+        }
+        const imported = await backups.importArchive(request, () => permitted(data.authenticate(token)));
+        return json(response, 201, imported);
+      }
       const backupMatch = /^\/api\/backups\/([^/]+)\/(download|restore)$/.exec(route);
       if (backupMatch && backupMatch[2] === 'restore' && method === 'POST') {
         const input = await readJson(request);
-        const result = backups.restore(actor, decodeURIComponent(backupMatch[1]), input.confirmation);
+        const result = backups.restore(permitted(data.authenticate(token)), decodeURIComponent(backupMatch[1]), input.confirmation);
         try { uploads.invalidate(); } catch (error) { console.error('数据已恢复，旧上传缓存清理失败：' + error.message); }
         return json(response, 200, result);
       }
@@ -514,6 +530,30 @@ function localPasswords() {
   };
 }
 
+function validateEntryAccounts(data, network, restoring = false) {
+  const reject = message => {
+    throw restoring ? fault(409, message) : new Error(message);
+  };
+  if (network.allowedUsers) {
+    const find = data.db.prepare(`
+      SELECT role FROM app_users WHERE id = ? AND active = 1
+      AND EXISTS (SELECT 1 FROM app_credentials WHERE user_id = app_users.id)
+    `);
+    const allowed = network.allowedUsers.map(id => find.get(id));
+    if (allowed.some(user => !user)) {
+      reject(restoring ? '备份中缺少访问名单内已启用并设置密码的账号。请在本机管理入口核对账号后再恢复。'
+        : '访问入口的账号名单无效，请选择启用且设置密码的账号。');
+    }
+    if (restoring && !allowed.some(user => user.role === 'admin')) {
+      reject('备份中的访问名单没有可用的教务管理员。请在本机管理入口核对账号后再恢复。');
+    }
+  }
+  if (network.external && data.hasDefaultCredentials(network.allowedUsers)) {
+    reject(restoring ? '备份仍含启用的演示默认密码。请在本机管理入口恢复并重置密码后重新创建备份。'
+      : '当前数据库仍有启用的演示默认密码。请先在本机管理页面重置密码或停用对应账号。');
+  }
+}
+
 function networkConfiguration({ host, publicOrigin, tlsKey, tlsCert }) {
   if (!['127.0.0.1', '0.0.0.0'].includes(host)) {
     throw new Error('WARD_ROUND_HOST 可配置为 127.0.0.1 或 0.0.0.0。');
@@ -593,15 +633,12 @@ async function startServer({
   try {
     if (allowedUsers !== undefined) {
       if (!Array.isArray(allowedUsers) || !allowedUsers.length || allowedUsers.length > 100
-          || !allowedUsers.every(id => typeof id === 'string' && data.read().users.some(user => user.id === id && user.active !== false)
-            && data.db.prepare('SELECT user_id FROM app_credentials WHERE user_id = ?').get(id))) {
+          || !allowedUsers.every(id => typeof id === 'string')) {
         throw new Error('访问入口的账号名单无效，请选择启用且设置密码的账号。');
       }
       network.allowedUsers = [...new Set(allowedUsers)];
     }
-    if (network.external && data.hasDefaultCredentials(network.allowedUsers)) {
-      throw new Error('当前数据库仍有启用的演示默认密码。请先在本机管理页面重置密码或停用对应账号。');
-    }
+    validateEntryAccounts(data, network);
     media = createMedia(data.db, { directory: path.join(dataDirectory, 'attachments') });
     const handler = requestHandler(data, media, network);
     server = network.tls ? https.createServer({ ...network.tls, requestTimeout: 60000 }, handler)

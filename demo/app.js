@@ -98,13 +98,15 @@
 
   function routeRange(view, params) {
     const today = app.today();
-    const selected = parseDate(params.date) || today;
-    if (view === 'teaching') return monthRange(selected);
-    if (view === 'bedside') {
-      const from = RoundStore.weekStart(selected);
-      return [from, RoundStore.addDays(from, 6)];
+    if (Object.hasOwn(labels, view)) {
+      const selected = parseDate(params.date) || parseDate(params.from) || today;
+      if (view === 'bedside' && params.calendar === 'week') {
+        const start = RoundStore.weekStart(selected);
+        return [start, RoundStore.addDays(start, 6)];
+      }
+      return monthRange(selected);
     }
-    if (['statistics', 'non-teaching', 'other'].includes(view)) {
+    if (view === 'statistics') {
       const [monthStart, monthEnd] = monthRange(today);
       const from = parseDate(params.from) || monthStart;
       const to = parseDate(params.to);

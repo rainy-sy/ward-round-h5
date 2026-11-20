@@ -31,6 +31,7 @@
   function render(host, params, app) {
     let disposed = false;
     let busy = false;
+    let listed = [];
     const root = element('section', 'card stack record-section');
     host.replaceChildren(root);
     root.append(element('h2', '', '数据备份与恢复'));
@@ -49,13 +50,27 @@
     const retry = button('刷新列表', 'quiet');
     const actions = element('div', 'form-actions');
     actions.append(create, retry);
+    const importPanel = element('details', 'stack');
+    importPanel.append(element('summary', '', '导入备份文件'));
+    const importForm = element('form', 'stack');
+    importForm.append(element('p', 'muted', '选择从查房系统下载的 .json.gz 文件。导入成功后，在列表中选择该备份并确认恢复。'));
+    const fileLabel = element('label', 'field');
+    const file = element('input');
+    file.type = 'file';
+    file.accept = '.gz,application/gzip,application/x-gzip';
+    file.required = true;
+    fileLabel.append(element('span', '', '选择备份文件'), file);
+    const importButton = button('上传并导入');
+    importButton.type = 'submit';
+    importForm.append(fileLabel, importButton);
+    importPanel.append(importForm);
     const error = element('p', 'flow-error');
     error.hidden = true;
     error.setAttribute('role', 'alert');
     const status = element('p', 'muted', '正在读取备份列表…');
     status.setAttribute('role', 'status');
     const list = element('div', 'stack');
-    root.append(actions, error, status, list);
+    root.append(actions, importPanel, error, status, list);
 
     function alive() {
       return !disposed && app.isCurrent();
@@ -88,6 +103,7 @@
       if (!Array.isArray(backups) || backups.some(item => !item || typeof item.id !== 'string')) {
         throw new Error('备份列表无法读取，请重试。');
       }
+      listed = backups;
       status.textContent = backups.length ? '共 ' + backups.length + ' 份备份' : '暂无备份。';
       list.replaceChildren();
       for (const backup of backups) {
@@ -149,7 +165,24 @@
       status.textContent = '正在创建备份…';
       run(() => app.store.createBackup(), () => {
         app.toast('备份已创建');
-        app.go('settings');
+        app.go('settings', { section: 'system' });
+      });
+    };
+    importForm.onsubmit = event => {
+      event.preventDefault();
+      const archive = file.files[0];
+      if (!archive) return;
+      if (archive.size > 512 * 1024 * 1024) {
+        error.textContent = '备份文件超过512MB。';
+        error.hidden = false;
+        return;
+      }
+      status.textContent = '正在上传并校验备份…';
+      run(() => app.store.importBackup(archive), result => {
+        importForm.reset();
+        importPanel.open = false;
+        renderList([result, ...listed].sort((first, second) => second.createdAt.localeCompare(first.createdAt)));
+        app.toast('备份已导入，可在列表中确认恢复');
       });
     };
     retry.onclick = refresh;

@@ -172,6 +172,8 @@ function summaryRows(options, records, instant) {
   const scheduled = new Set(['teaching', 'bedside']);
   const departments = state.departments.filter(item => !deptId || item.id === deptId);
   const types = type ? [type] : activityTypeId ? ['other'] : Object.keys(labels);
+  const recordTotals = new Map();
+  for (const record of records) recordTotals.set(record.type, (recordTotals.get(record.type) || 0) + 1);
   const withinRange = date => validDate(date) && (!from || date >= from) && (!to || date <= to);
   const timestamp = new Date(instant).getTime();
   const taskStore = RoundStore.create({
@@ -185,6 +187,7 @@ function summaryRows(options, records, instant) {
     for (const activity of types) {
       const selected = records.filter(record => record.deptId === department.id && record.type === activity);
       const tasks = (state.tasks || []).filter(task => task.type === activity && task.deptId === department.id
+        && task.active !== false && !task.cancelledAt
         && withinRange(activity === 'bedside' ? task.week : task.date))
         .map(task => ({ ...task, status: taskStore.status(task, state) }));
       const done = task => task.status === 'done' || task.status === 'late';
@@ -197,12 +200,15 @@ function summaryRows(options, records, instant) {
         && (!from || plan.from >= from) && (!to || plan.to <= to)
         && (!activityTypeId || plan.activityTypeId === activityTypeId)) : [];
       const { target: planTarget, completed: planDone } = RoundStore.activityPlanProgress(plans, selected);
+      const recordTotal = recordTotals.get(activity) || 0;
       const row = {
         department, activity, count: selected.length, total: tasks.length,
         done: tasks.filter(done).length,
         wait: tasks.filter(task => ['waiting', 'due', 'grace'].includes(task.status)).length,
         missed: tasks.filter(task => task.status === 'overdue').length,
         ended: ended.length, endedDone: ended.filter(done).length,
+        teachers: RoundStore.recordTeacherCount(selected),
+        share: recordTotal ? selected.length / recordTotal : -1,
         fullRate: tasks.length ? tasks.filter(done).length / tasks.length : -1,
         expiredRate: ended.length ? ended.filter(done).length / ended.length : -1,
         planTarget, planDone, planRate: planTarget ? planDone / planTarget : -1,
@@ -213,16 +219,18 @@ function summaryRows(options, records, instant) {
         : Array(8).fill('');
       const planValues = activity === 'other' && !teacherId && planTarget
         ? [planTarget, planDone, rate(planDone, planTarget)] : Array(3).fill('');
+      const participationValues = scheduled.has(activity) ? ['', ''] : [row.teachers, rate(row.count, recordTotal)];
       row.cells = [department.name, labels[activity], row.count,
         from || '', to || '', teacherId ? named(selectedTeachers, teacherId) : '全部',
         activityTypeId ? named(state.activityTypes, activityTypeId) : '全部', chinaTime(instant),
-        ...taskValues, ...planValues];
+        ...taskValues, ...planValues, ...participationValues];
       scoped.push(row);
     }
   }
   const taskMetrics = scheduled.has(type) && !teacherId;
   const allowedSorts = new Set(['department', 'count',
     ...(taskMetrics ? ['total', 'done', 'wait', 'missed', 'fullRate', 'ended', 'endedDone', 'expiredRate'] : []),
+    ...(type && !scheduled.has(type) ? ['teachers', 'share'] : []),
     ...(type === 'other' && !teacherId ? ['planTarget', 'planDone', 'planRate'] : [])]);
   const wantedSort = options.sort === 'rate' ? 'fullRate' : options.sort;
   const sort = allowedSorts.has(wantedSort) ? wantedSort : taskMetrics ? 'fullRate' : 'count';
@@ -234,7 +242,8 @@ function summaryRows(options, records, instant) {
   return [
     ['科室', '教学活动', '有效记录次数', '开始日期', '结束日期', '教师筛选', '活动类型筛选', '统计时点',
       '应做任务数', '完成任务数（含补报）', '等待任务数', '逾期未完成任务数', '整周期完成进度',
-      '已到期应做任务数', '已到期完成任务数', '已到期任务完成率', '活动计划次数', '计划内完成次数', '活动计划达成率'],
+      '已到期应做任务数', '已到期完成任务数', '已到期任务完成率', '活动计划次数', '计划内完成次数', '活动计划达成率',
+      '参与教师数', '科室占比'],
     ...scoped.map(row => row.cells),
   ];
 }
@@ -281,7 +290,7 @@ function buildWorkbook(options) {
       + '<xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1"><alignment vertical="top" wrapText="1"/></xf>'
       + '<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0" applyAlignment="1"><alignment vertical="top" wrapText="1"/></xf></cellXfs>'
       + '<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>'],
-    ['xl/worksheets/sheet1.xml', worksheet(summary, [20, 22, 18, 15, 15, 20, 24, 34, 18, 24, 18, 24, 22, 22, 22, 24, 20, 22, 22])],
+    ['xl/worksheets/sheet1.xml', worksheet(summary, [20, 22, 18, 15, 15, 20, 24, 34, 18, 24, 18, 24, 22, 22, 22, 24, 20, 22, 22, 18, 18])],
     ['xl/worksheets/sheet2.xml', worksheet(detail, [20, 15, 20, 18, 22, 22, 42, 28, 18, 34, 42, 15, 60, 60, 12, 24])],
   ]);
 }

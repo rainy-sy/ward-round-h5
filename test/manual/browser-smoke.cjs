@@ -159,11 +159,15 @@ async function run() {
     await login('admin');
     currentScreenshot = 'admin-home';
     await mobile('Admin home');
+    assert.equal(await evaluate('document.querySelectorAll(".module-grid > button").length'), 6);
+    assert.equal(await evaluate('new Set(Array.from(document.querySelectorAll(".module-grid > button"), item => item.offsetTop)).size'), 1);
     await screenshot(currentScreenshot);
     await route('settings');
-    await until(() => evaluate('document.querySelectorAll(".admin-section").length === 5 && !!document.querySelector("[data-backup-extension] button")'), 'New admin sections or backup missing');
-    checks.push('Five admin sections and backup mounted');
+    await until(() => evaluate('document.querySelectorAll(".settings-tabs button").length === 4 && !!document.querySelector("[data-admin-section=departments]:not([hidden])")'), 'Settings tabs or department panel missing');
+    checks.push('Four settings tabs with departments open by default');
     await mobile('Admin settings');
+    await click('document.querySelector("[data-action=settings-tab][data-value=system]")');
+    await until(() => evaluate('!!document.querySelector("[data-reminder-extension] form") && !!document.querySelector("[data-backup-extension] button")'), 'System tools did not open');
 
     const scheduler = await evaluate('fetch("/api/state").then(response=>response.json()).then(state=>state.reminderScheduler)');
     assert.equal(scheduler.enabled, true);
@@ -174,7 +178,7 @@ async function run() {
     await until(() => evaluate('fetch("/api/state").then(response=>response.json()).then(state=>'
       + 'state.notificationJobs.some(job=>job.type==="teaching"&&job.deptId==="medicine"&&job.status==="pending"))'),
     'Automatic check did not generate an unsent reminder');
-    await route('settings?qa=automatic-reminders');
+    await route('settings?section=system&qa=automatic-reminders');
     await until(() => evaluate('document.querySelector("[data-reminder-extension]")?.textContent.includes("待接入钉钉")'),
       'Reminder queue status missing');
     const reminderText = await evaluate('document.querySelector("[data-reminder-extension]").textContent');
@@ -193,21 +197,25 @@ async function run() {
       + '.find(node=>node.textContent==="待接入钉钉").scrollIntoView({block:"center"})');
     await screenshot('admin-reminder-queue');
 
-    async function saveCatalog(index, values, expected) {
-      const selector = '.admin-section:nth-child(' + (index + 1) + ') .admin-form';
-      await evaluate('document.querySelectorAll(".admin-section")[' + index + '].open=true');
-      await fill(selector, values);
-      await submit(selector);
+    async function saveCatalog(section, scope, values, expected) {
+      const selector = '[data-admin-section=' + scope + ']:not([hidden])';
+      await route('settings?section=' + section);
+      await until(() => evaluate('!!document.querySelector(' + JSON.stringify(selector) + ')'), 'Catalog section did not open: ' + scope);
+      await evaluate('document.querySelector(' + JSON.stringify(selector) + ').open=true');
+      await click('document.querySelector(' + JSON.stringify(selector + ' [data-admin-add]') + ')');
+      await fill(selector + ' .admin-form', values);
+      await submit(selector + ' .admin-form');
       await until(() => evaluate('!!document.querySelector(".admin-section") && document.querySelector(".admin-extension").textContent.includes(' + JSON.stringify(expected) + ')'), 'Catalog save failed: ' + expected);
       checks.push('Saved ' + expected);
     }
-    await saveCatalog(0, { name: '验收测试科室' }, '验收测试科室');
+    await saveCatalog('departments', 'departments', { name: '验收测试科室' }, '验收测试科室');
     let state = await evaluate('fetch("/api/state").then(response=>response.json())');
     const department = state.departments.find(item => item.name === '验收测试科室');
     assert.ok(department);
     // 教师名录已改为由账号派生（commit 2279933），不再有独立教师编辑表单。
     // 通过「账号管理」新增科室人员，断言教师名录自动出现该教师。
-    await route('settings');
+    await route('settings?section=system');
+    await until(() => evaluate('!!document.querySelector("form[data-form=user]")'), 'Account settings did not open');
     const teacherPassword = randomBytes(20).toString('base64url');
     await fill('form[data-form="user"]', {
       username: 'qa.teacher', name: '验收测试教师', deptId: department.id,
@@ -216,26 +224,45 @@ async function run() {
     await submit('form[data-form="user"]');
     await until(() => evaluate('fetch("/api/state").then(r=>r.json()).then(s=>s.teachers.some(t=>t.name==="验收测试教师"))'),
       'Teacher was not derived from account');
-    await route('settings');
-    await until(() => evaluate('document.querySelector(".admin-extension").textContent.includes("验收测试教师")'),
+    await route('settings?section=teachers');
+    await until(() => evaluate('document.querySelector("[data-admin-section=teachers]:not([hidden])")?.textContent.includes("验收测试教师")'),
       'Derived teacher not rendered in catalog');
     checks.push('Saved 验收测试教师 (derived from account)');
-    await saveCatalog(2, { name: '验收测试活动' }, '验收测试活动');
+    await saveCatalog('activity', 'activityTypes', { name: '验收测试活动' }, '验收测试活动');
     state = await evaluate('fetch("/api/state").then(response=>response.json())');
     const activityType = state.activityTypes.find(item => item.name === '验收测试活动');
     const today = RoundStore.today(clock());
     const from = today.slice(0, 7) + '-01';
     const to = new Date(Date.UTC(Number(today.slice(0, 4)), Number(today.slice(5, 7)), 0)).toISOString().slice(0, 10);
-    await saveCatalog(3, { deptId: department.id, activityTypeId: activityType.id, from, to, target: 3 }, '目标 3 次');
+    await saveCatalog('activity', 'activityPlans', { deptId: department.id, activityTypeId: activityType.id, from, to, target: 3 }, '目标 3 次');
     await evaluate('document.querySelectorAll(".admin-section").forEach(section=>section.open=true)');
     await mobile('Expanded admin settings');
     currentScreenshot = 'admin-settings';
     await screenshot(currentScreenshot);
     await evaluate('document.querySelector(".admin-extension").scrollIntoView({block:"start"})');
     await screenshot('admin-catalog');
+    await click('document.querySelector("[data-action=settings-tab][data-value=schedule]")');
+    const scheduleForm = '.settings-period-card.teaching form[data-form=batch-rule]';
+    await until(() => evaluate('!!document.querySelector(' + JSON.stringify(scheduleForm) + ')'), 'Cycle settings did not open');
+    assert.match(await evaluate('document.querySelector(".settings-period-card.teaching").textContent'), /每两周/);
+    assert.match(await evaluate('document.querySelector(".settings-period-card.bedside").textContent'), /每周/);
+    await evaluate('document.querySelector(".settings-period-card.teaching details").open=true');
+    await click('Array.from(document.querySelectorAll(' + JSON.stringify(scheduleForm + ' [name=deptIds]') + ')).find(input=>input.value===' + JSON.stringify(department.id) + ')');
+    await click('document.querySelector(' + JSON.stringify(scheduleForm + ' [name=weekdays][value="4"]') + ')');
+    await fill(scheduleForm, { startDate: today });
+    assert.match(await evaluate('document.querySelector(' + JSON.stringify(scheduleForm + ' [data-schedule-preview]') + ').textContent'), /11月19日/);
+    await mobile('Cycle settings');
+    await screenshot('admin-cycle-settings');
+    await submit(scheduleForm);
+    await until(() => evaluate('fetch("/api/state").then(r=>r.json()).then(s=>s.rules.some(rule=>rule.type==="teaching"&&rule.deptId===' + JSON.stringify(department.id) + '&&rule.weekday===4))'), 'Live cycle configuration did not save');
+    await until(() => evaluate('document.querySelector(".settings-period-card.teaching details")?.open === false'), 'Cycle settings did not reload after saving');
+    checks.push('Tabbed cycle configuration previews and saves real teaching schedule');
+    await route('settings?section=system');
+    await until(() => evaluate('!!document.querySelector("[data-backup-extension] button")'), 'Backup tools did not open');
     await evaluate('document.querySelector("[data-backup-extension]").scrollIntoView({block:"start"})');
     await click('Array.from(document.querySelector("[data-backup-extension]").querySelectorAll("button")).find(button=>button.textContent==="创建备份")');
-    await until(() => evaluate('!!document.querySelector("[data-backup-extension] a[href*=download]")'), 'Backup creation through admin page failed');
+    await until(() => evaluate('document.querySelector("#toast")?.textContent === "备份已创建" && !!document.querySelector("[data-backup-extension] a[href*=download]")'),
+      'Backup creation through admin page failed');
     await evaluate('document.querySelector("[data-backup-extension]").scrollIntoView({block:"start"})');
     await mobile('Backup management');
     await screenshot('admin-backup');
@@ -257,10 +284,38 @@ async function run() {
     await evaluate('document.querySelector("[data-trend]").scrollIntoView({block:"start"})');
     await screenshot('admin-trend');
     checks.push('Activity plan metrics, trend and Excel export link');
+    await click('document.querySelector("[data-stat-period=quarter]")');
+    await until(() => evaluate('document.querySelector("[data-stat-period=quarter]")?.getAttribute("aria-pressed")==="true" && new URLSearchParams(location.hash.split("?")[1]).get("from")==="2026-10-01"'), 'Quarter preset did not apply');
+    assert.equal(await evaluate('new URLSearchParams(location.hash.split("?")[1]).get("to")'), '2026-12-31');
+    await click('document.querySelector("[data-stat-period=week]")');
+    await until(() => evaluate('document.querySelector("[data-stat-period=week]")?.getAttribute("aria-pressed")==="true" && new URLSearchParams(location.hash.split("?")[1]).get("from")==="2026-11-16"'), 'Week preset did not apply');
+    assert.equal(await evaluate('new URLSearchParams(location.hash.split("?")[1]).get("to")'), '2026-11-22');
+    assert.ok(await evaluate('!!document.querySelector(".stats-overview") && !!document.querySelector(".stats-departments tfoot")'));
+    checks.push('Statistics shortcuts use business week and quarter with lead and department totals');
 
     await click('document.querySelector("#logout-button")');
     await login('staff-medicine');
     await route('teaching');
+    await until(() => evaluate('!!document.querySelector(".calendar-grid [data-action=date]")'), 'Teaching calendar missing');
+    await click('document.querySelector("[data-action=month-open]")');
+    assert.equal(await evaluate('document.querySelector(".month-picker-dialog").open'), true);
+    await click('document.querySelector("[data-action=month-pick][data-value=\\"2026-10-01\\"]")');
+    await click('document.querySelector("[data-action=month-cancel]")');
+    await click('document.querySelector("[data-action=month-open]")');
+    assert.equal(await evaluate('document.querySelector("[data-action=month-pick][aria-pressed=true]").dataset.value'), '2026-11-01');
+    await click('document.querySelector(\'[data-action=month-pick][data-value="2026-10-01"]\')');
+    await click('document.querySelector("[data-action=month-submit]")');
+    await until(() => evaluate('!!document.querySelector(".calendar-grid [data-action=date][data-value=\\"2026-10-19\\"]")'), 'Month selection did not load October');
+    await click('document.querySelector("[data-action=date][data-value=\\"2026-10-19\\"]")');
+    await until(() => evaluate('!!document.querySelector(".day-status") && location.hash.includes("day=1")'), 'Calendar date did not open the day detail');
+    await click('document.querySelector("[data-action=day-status][data-value=unfinished]")');
+    await until(() => evaluate('document.querySelector("[data-action=day-status][data-value=unfinished]")?.getAttribute("aria-pressed")==="true"'), 'Day status filter did not apply');
+    await click('document.querySelector("[data-action=day-back]")');
+    await until(() => evaluate('!!document.querySelector(".calendar-grid") && !location.hash.includes("day=1")'), 'Day view did not return to the calendar');
+    await screenshot('staff-teaching-calendar');
+    checks.push('Month sheet jumps to October, date detail opens and status filter applies');
+    await route('teaching');
+    await until(() => evaluate('!!document.querySelector("[data-action=new-report][data-value=non-teaching]")'), 'Independent non-teaching entry missing');
     await click('document.querySelector("[data-action=new-report][data-value=non-teaching]")');
     await until(() => evaluate('!!document.querySelector("#ward-report-form")'), 'Unscheduled report form missing');
     const teacherId = await evaluate('Array.from(document.querySelector("#ward-report-form [name=teacherId]").options).find(option=>option.value).value');
@@ -276,6 +331,7 @@ async function run() {
     })()`);
     await until(() => evaluate('!!document.querySelector(".media-draft") && !document.querySelector("#ward-report-form button[type=submit]").disabled'), 'Audio draft missing');
     await mobile('Report form');
+    await screenshot('staff-report-form');
     await submit('#ward-report-form');
     await until(() => evaluate('!!document.querySelector("#memo-form")'), 'Saved record detail missing');
     assert.match(await evaluate('document.querySelector("#app").textContent'), /非教学日完成/);
@@ -309,6 +365,21 @@ async function run() {
       status: 200, bytes: audio.toString('base64') });
     assert.equal(await evaluate(`fetch('/api/records/' + ${JSON.stringify(recordId)}).then(response => response.json()).then(record => record.attachments.length)`), 0);
     checks.push('Replaced current material and downloaded unmodified attachment from the revision');
+
+    await route('non-teaching?date=' + today);
+    const todayCalendarButton = 'document.querySelector(' + JSON.stringify('.calendar-grid [data-action=date][data-value="' + today + '"]') + ')';
+    await until(() => evaluate('!!' + todayCalendarButton + '?.querySelector(".status-dot.done")'), 'Non-teaching calendar did not mark the saved record');
+    await mobile('Non-teaching calendar');
+    await screenshot('staff-activity-calendar');
+    await click(todayCalendarButton);
+    const dayRecordButton = 'document.querySelector(' + JSON.stringify('[data-action=record][data-value="' + recordId + '"]') + ')';
+    await until(() => evaluate('!!' + dayRecordButton), 'Non-teaching day detail did not list the saved record');
+    await screenshot('staff-day-detail');
+    await click(dayRecordButton);
+    await until(() => evaluate('!!document.querySelector("#memo-form")'), 'Non-teaching record did not open from day detail');
+    await click('document.querySelector("[data-back]")');
+    await until(() => evaluate('!!' + dayRecordButton + ' && location.hash.includes("day=1")'), 'Record detail did not return to the selected day');
+    checks.push('Non-teaching calendar and day view show the saved record and keep the selected date on return');
 
     state = await evaluate('fetch("/api/state?from=' + from + '&to=' + today + '").then(response=>response.json())');
     const ownTeachingDates = new Set(state.tasks.filter(task => task.type === 'teaching' && task.deptId === 'medicine'
@@ -384,6 +455,12 @@ async function run() {
     await until(() => evaluate('document.querySelector("[data-record-list]").textContent.includes("下一页") || document.querySelector("[data-record-list]").textContent.includes("加载更多")'), 'Pagination control missing');
     const listText = await evaluate('document.querySelector("[data-record-list]").textContent');
     assert.match(listText, /25|26/);
+    const participation = await evaluate('(() => { const table = document.querySelector(".stats-departments table");'
+      + ' return { labels: [...table.tHead.rows[0].cells].map(cell => cell.textContent),'
+      + ' totals: [...table.tFoot.rows[0].cells].map(cell => cell.textContent) }; })()');
+    assert.deepEqual(participation.labels.slice(-2), ['参与教师', '占比']);
+    assert.deepEqual(participation.totals.slice(-2), ['1', '100%']);
+    checks.push('Non-teaching statistics use distinct participants and filtered department share');
     const next = 'Array.from(document.querySelector("[data-record-list]").querySelectorAll("button")).find(button=>/下一页|加载更多/.test(button.textContent)&&!button.disabled)';
     await click(next);
     await until(() => evaluate('document.querySelector("[data-record-list] > [role=status]").textContent.includes("第 2 页")'), 'Second page did not load');
@@ -392,6 +469,93 @@ async function run() {
     currentScreenshot = 'staff-pagination';
     await screenshot(currentScreenshot);
     checks.push('Server-backed statistics pagination loaded another page');
+
+    const select = selector => 'document.querySelector(' + JSON.stringify(selector) + ')';
+    const dateButton = date => select('.calendar-grid [data-action=date][data-value="' + date + '"]');
+    const hashParams = () => evaluate('Object.fromEntries(new URLSearchParams(location.hash.split("?")[1]))');
+    const backButton = select('[data-back]');
+    await route('bedside?date=' + today);
+    await until(() => evaluate('!!document.querySelector(".calendar-grid [data-action=date]")'), 'Bedside month calendar missing');
+    await click(select('[data-action=calendar-view][data-value=week]'));
+    await until(() => evaluate('document.querySelectorAll(".calendar-grid.weekly [data-action=date]").length === 7'), 'Bedside week should have seven days');
+    await click(select('[aria-label="下一周"]'));
+    await until(() => evaluate('!!' + dateButton(RoundStore.addDays(today, 7))), 'Next week did not load');
+    await click(select('[aria-label="上一周"]'));
+    await until(() => evaluate('!!' + dateButton(today)), 'Previous week did not load');
+    await click(dateButton(today));
+    await until(() => evaluate('!!document.querySelector("[data-action=task-report]")'), 'Bedside day report link missing');
+    await click(select('[data-action=task-report]'));
+    await until(() => evaluate('!!document.querySelector("#ward-report-form")'), 'Bedside form missing');
+    const previousDay = RoundStore.addDays(today, -1);
+    await fill('#ward-report-form', { date: previousDay, teacherId, topic: '跨日床头带教验收' });
+    await submit('#ward-report-form');
+    await until(() => evaluate('!!document.querySelector("#memo-form")'), 'Bedside record was not saved');
+    await click(backButton);
+    await until(() => evaluate('document.querySelector("#app").textContent.includes("本周其他日期的完成记录")'), 'Bedside plan date should show completion from another date');
+    assert.match(await evaluate('document.querySelector("#app").textContent'), /跨日床头带教验收/);
+    assert.equal((await hashParams()).calendar, 'week');
+    await screenshot('staff-bedside-cross-date');
+    checks.push('Bedside week navigation and plan-day link to completion on another date');
+
+    const filteredActivityId = state.activityTypes.find(type => type.active !== false).id;
+    await route('other?date=' + today + '&deptId=medicine&activityTypeId=' + encodeURIComponent(filteredActivityId));
+    await until(() => evaluate('!!' + dateButton(today)), 'Activity calendar missing');
+    await click(dateButton(today));
+    await until(() => evaluate('!!document.querySelector("[data-action=day-report]")'), 'Activity day view missing');
+    await click(select('[data-action=day-report]'));
+    await until(() => evaluate('!!document.querySelector("#ward-report-form")'), 'Activity report form missing');
+    assert.equal(await evaluate(select('#ward-report-form [name=activityTypeId]') + '.value'), filteredActivityId);
+    await fill('#ward-report-form', { teacherId, topic: '从筛选后的日期新建活动', participants: '验收人员' });
+    await submit('#ward-report-form');
+    await until(() => evaluate('!!document.querySelector("#memo-form")'), 'Activity record was not saved');
+    await click(select('[data-edit]'));
+    await until(() => evaluate('!!document.querySelector("#record-edit-form")'), 'Activity edit form missing');
+    await click(backButton);
+    await until(() => evaluate('!!document.querySelector("#memo-form")'), 'Activity record did not reload from editing');
+    await click(backButton);
+    await until(() => evaluate('!!document.querySelector("[data-action=day-report]")'), 'Activity did not reopen the same day');
+    assert.deepEqual(await hashParams(), { date: today, day: '1', deptId: 'medicine', activityTypeId: filteredActivityId });
+    assert.match(await evaluate('document.querySelector("#app").textContent'), /从筛选后的日期新建活动/);
+    await click(select('[data-action=day-back]'));
+    const rangeSelector = 'form[data-form=history-range]';
+    await until(() => evaluate('!!' + select(rangeSelector)), 'Activity custom range form missing');
+    await click(select('.calendar-range summary'));
+    await fill(rangeSelector, { from: '2025-02-01' });
+    assert.equal((await hashParams()).from, undefined);
+    await submit(rangeSelector);
+    assert.match(await evaluate(select(rangeSelector + ' [role=alert]') + '.textContent'), /366/);
+    await fill(rangeSelector, { to: '2025-02-28' });
+    await submit(rangeSelector);
+    await until(() => evaluate('!!' + dateButton('2025-02-01')), 'Historical range did not apply after setting both dates');
+    const range = await hashParams();
+    assert.equal(range.from, '2025-02-01');
+    assert.equal(range.to, '2025-02-28');
+    assert.equal(range.activityTypeId, filteredActivityId);
+    checks.push('Activity filter carries into submission and back through editing; custom dates apply together');
+
+    await click(select('#logout-button'));
+    await login('admin');
+    for (const rule of [
+      { type: 'bedside', deptId: 'surgery', weekday: 1, startDate: '2026-11-02' },
+      { type: 'teaching', deptId: 'pediatrics', weekday: 2, startDate: previousDay }
+    ]) {
+      const save = await evaluate('fetch("/api/rules",{method:"POST",headers:{"Content-Type":"application/json"},body:'
+        + JSON.stringify(JSON.stringify(rule)) + '}).then(response=>response.status)');
+      assert.equal(save, 200);
+    }
+    await route('bedside?date=2026-11-02&day=1');
+    await until(() => evaluate('document.querySelector(".task-list-row")?.textContent.includes("逾期未完成")'), 'Overdue bedside fixture missing');
+    assert.equal(await evaluate('!!' + select('[data-form=late]')), false);
+    await route('teaching?date=' + today + '&deptId=pediatrics');
+    await until(() => evaluate('!!' + select('.calendar-grid .status-dot.grace')), 'Grace-period status dot missing');
+    const legend = await evaluate(select('.calendar-legend') + '.textContent');
+    assert.match(legend, /待补报/);
+    assert.match(legend, /补报完成/);
+    assert.equal(await evaluate('document.querySelectorAll(".kpi-grid .kpi").length'), 5);
+    assert.notEqual(await evaluate('getComputedStyle(' + select('.calendar-legend .status-dot.grace') + ').backgroundColor'),
+      await evaluate('getComputedStyle(' + select('.calendar-legend .status-dot.late') + ').backgroundColor'));
+    checks.push('Late grants are teaching-only; teaching calendar distinguishes grace, late, and five KPI cards');
+
     for (const event of connection.events) {
       if (event.method === 'Runtime.exceptionThrown') consoleErrors.push(event.params.exceptionDetails.exception?.description || event.params.exceptionDetails.text);
       if (event.method === 'Runtime.consoleAPICalled' && event.params.type === 'error') {

@@ -83,7 +83,7 @@
     return { from: parts.year + '-' + parts.month + '-01', to: parts.year + '-' + parts.month + '-' + end };
   }
 
-  function render(host, params, app) {
+  function render(host, settingsSection, params, app) {
     let disposed = false;
     let writing = false;
     const root = element('div', 'admin-extension stack');
@@ -111,7 +111,7 @@
       return !disposed && app.isCurrent();
     }
 
-    async function save(operation, message, error) {
+    async function save(operation, message, error, adminSection) {
       if (writing || !alive()) return;
       writing = true;
       error.hidden = true;
@@ -123,7 +123,7 @@
         await operation();
         if (!alive()) return;
         app.toast(message);
-        app.go('settings');
+        app.go('settings', { section: settingsSection, adminSection });
       } catch (cause) {
         if (!alive() || app.handleError(cause)) return;
         error.textContent = cause.message || '保存失败，请重试。';
@@ -137,7 +137,11 @@
 
     function section(title, count, key) {
       const details = element('details', 'card admin-section');
-      details.open = params?.adminSection === key;
+      const sectionByKey = { departments: 'departments', teachers: 'teachers',
+        activityTypes: 'activity', activityPlans: 'activity', applications: 'system' };
+      details.dataset.adminSection = key;
+      details.hidden = sectionByKey[key] !== settingsSection;
+      details.open = !details.hidden && (params?.adminSection === key || !['activityPlans', 'applications'].includes(key));
       const summary = element('summary', 'admin-summary');
       summary.append(element('span', 'admin-summary-title', title));
       summary.append(element('span', 'pill gray', count));
@@ -160,14 +164,17 @@
 
     function editorSection(title, items, key, setup, method) {
       const part = section(title, items.length + ' 项', key);
+      const toolbar = element('div', 'admin-toolbar');
+      const add = button('＋ 新增', 'secondary');
+      add.dataset.adminAdd = '';
+      toolbar.append(add);
       const form = element('form', 'stack admin-form');
-      const heading = element('h3', '', '新增');
+      const heading = element('h3');
       const fields = element('div', 'field-grid');
       const error = errorMessage();
       const submit = button('保存', 'primary');
       submit.type = 'submit';
       const cancel = button('取消编辑', 'quiet');
-      cancel.hidden = true;
       const actions = element('div', 'form-actions');
       actions.append(submit, cancel);
       const controls = setup(fields);
@@ -175,13 +182,13 @@
       fields.append(field('状态', active));
       form.append(heading, fields, error, actions);
       const list = element('div', 'admin-list');
-      part.body.append(form, list);
+      part.body.append(toolbar, form, list);
       let editing;
 
       function reset() {
         editing = undefined;
-        heading.textContent = '新增';
-        cancel.hidden = true;
+        form.hidden = true;
+        add.hidden = false;
         error.hidden = true;
         active.value = 'true';
         controls.fill();
@@ -189,10 +196,11 @@
 
       function edit(item) {
         editing = item;
-        heading.textContent = '编辑' + title.replace('管理', '');
-        cancel.hidden = false;
+        heading.textContent = (editing ? '编辑' : '新增') + title.replace('管理', '');
+        form.hidden = false;
+        add.hidden = true;
         error.hidden = true;
-        active.value = item.active === false ? 'false' : 'true';
+        active.value = item?.active === false ? 'false' : 'true';
         controls.fill(item);
         part.details.open = true;
         form.querySelector('input,select')?.focus({ preventScroll: true });
@@ -200,12 +208,13 @@
       }
 
       cancel.onclick = reset;
+      add.onclick = () => edit();
       form.onsubmit = event => {
         event.preventDefault();
         if (!form.reportValidity()) return;
         const data = controls.value();
         save(() => method({ ...data, ...(editing ? { id: editing.id } : {}), active: active.value === 'true' }),
-          title.replace('管理', '') + '已保存', error);
+          title.replace('管理', '') + '已保存', error, key);
       };
 
       for (const item of items) {
@@ -226,7 +235,7 @@
           const disable = button('停用', 'danger');
           disable.onclick = () => {
             if (writing || !global.confirm('停用“' + controls.title(item) + '”？历史资料会保留。')) return;
-            save(() => method({ ...controls.existing(item), id: item.id, active: false }), '已停用', rowError);
+            save(() => method({ ...controls.existing(item), id: item.id, active: false }), '已停用', rowError, key);
           };
           rowActions.append(disable);
         }
@@ -252,7 +261,10 @@
     // 这里只展示结果，避免两个入口各自写入导致名单再次分叉。
     const teacherPanel = section('带教教师（由账号同步）', teachers.length + ' 人', 'teachers');
     teacherPanel.body.append(element('p', 'muted',
-      '带教教师名单由科室人员账号自动生成。新增教师、修改姓名或科室、启停账号，请在下方「账号管理」中操作，这里会自动同步。'));
+      '教师名单随科室人员账号同步。'));
+    const account = button('管理教师账号');
+    account.onclick = () => app.go('settings', { section: 'system' });
+    teacherPanel.body.append(account);
     if (!teachers.length) {
       teacherPanel.body.append(element('p', 'empty', '暂无带教教师，请先在账号管理中新增科室人员账号。'));
     }
@@ -353,7 +365,7 @@
         save(() => app.store.saveApplication({
           id, name: name.value.trim(), enabled: enabled.value === 'true',
           allowedRoles: roleControls.filter(control => control.checked).map(control => control.value)
-        }), '应用配置已保存', error);
+        }), '应用配置已保存', error, 'applications');
       };
       applicationSection.body.append(form);
     }

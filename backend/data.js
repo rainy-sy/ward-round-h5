@@ -147,10 +147,27 @@ function createData({ databasePath, passwords, clock = () => new Date(), lateGra
       INSERT INTO app_state (key, value) VALUES (?, ?)
       ON CONFLICT (key) DO UPDATE SET value = excluded.value
     `);
+    const previousRuleChanges = db.prepare(`
+      SELECT entity_id, at, before_json FROM app_audit
+      WHERE entity_type = 'rule' AND action IN ('rule.update', 'rule.disable') AND before_json IS NOT NULL
+      ORDER BY id
+    `);
+    function readPreviousRuleChanges() {
+      return previousRuleChanges.all().flatMap(({ entity_id, at, before_json }) => {
+        const time = Date.parse(at);
+        if (!Number.isFinite(time)) return [];
+        let before;
+        try { before = JSON.parse(before_json); } catch { return []; }
+        if (before?.id !== entity_id || !['teaching', 'bedside'].includes(before.type)
+            || !Number.isFinite(dateValue(before.startDate)) || !/^[0-6]$/.test(String(before.weekday))
+            || (before.generateFrom && !Number.isFinite(dateValue(before.generateFrom)))) return [];
+        return [{ before, date: RoundStore.today(time) }];
+      });
+    }
     const store = RoundStore.create({
       getItem: (key) => getValue.get(key)?.value ?? null,
       setItem: (key, value) => setValue.run(key, value)
-    }, clock);
+    }, clock, readPreviousRuleChanges);
     const selectUser = db.prepare('SELECT id, name, dept_id AS deptId, role, active FROM app_users WHERE id = ?');
     const allUsers = db.prepare('SELECT id, name, dept_id AS deptId, role, active FROM app_users ORDER BY rowid');
     const upsertUser = db.prepare(`
@@ -385,7 +402,7 @@ function createData({ databasePath, passwords, clock = () => new Date(), lateGra
           users: users.filter(inDept),
           teachers: teachers.filter(inDept),
           activityTypes,
-          rules: rules.filter(item => inDept(item) && permittedType(item.type)),
+          rules: rules.filter(item => inDept(item) && permittedType(item.type)).map(({ history, ...rule }) => rule),
           tasks: tasks.filter(item => inDept(item) && permittedType(item.type)),
           records: records.filter(item => inDept(item) && permittedType(item.type)),
           activityPlans: activityPlans.filter(item => inDept(item) && permittedType('other')), applications,

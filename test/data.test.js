@@ -337,3 +337,53 @@ test('双周规则允许多星期并按同科室日期去重，审计权限隔�
   assert.deepEqual(data.state(other).auditLogs, []);
   assert.equal(data.audit(admin)[0].action, 'rule.disable');
 });
+
+test('停用双周排班后，历史月份应查与停用前是否查询无关', (t) => {
+  const scenarios = [fixture(t), fixture(t)];
+  const expected = ['2026-07-06', '2026-07-20'];
+  for (const [index, { data, admin, setTime }] of scenarios.entries()) {
+    setTime('2026-11-20T12:00:00+08:00');
+    const rule = data.saveRule(admin, { type: 'teaching', deptId: 'pediatrics', weekday: 1, startDate: '2026-07-06' });
+    const july = () => data.state(admin, '2026-07-01', '2026-07-31').tasks
+      .filter(task => task.ruleId === rule.id && task.date.startsWith('2026-07-')).map(task => task.date);
+    if (index === 0) assert.deepEqual(july(), expected);
+    data.disableRule(admin, rule.id);
+    assert.deepEqual(july(), expected);
+    assert.ok(!data.state(admin, '2026-11-21', '2026-12-31').tasks
+      .some(task => task.ruleId === rule.id && task.date > '2026-11-20'));
+  }
+});
+
+test('床头排班改期保留本周及未加载的历周，下一周才使用新执行日', (t) => {
+  const { data, admin, setTime } = fixture(t);
+  setTime('2026-11-20T12:00:00+08:00');
+  const rule = data.saveRule(admin, { type: 'bedside', deptId: 'pediatrics', weekday: 0, startDate: '2026-07-01' });
+  const next = data.saveRule(admin, { ...rule, weekday: 5 });
+  assert.equal(next.generateFrom, '2026-11-23');
+  const dates = data.state(admin, '2026-07-01', '2026-11-30').tasks
+    .filter(task => task.ruleId === rule.id).map(task => task.date);
+  assert.deepEqual(dates.filter(date => date.startsWith('2026-07-')), ['2026-07-05', '2026-07-12', '2026-07-19', '2026-07-26']);
+  assert.deepEqual(dates.filter(date => date >= '2026-11-16' && date <= '2026-11-30'), ['2026-11-22', '2026-11-27']);
+  data.disableRule(admin, rule.id);
+  const after = data.state(admin, '2026-11-16', '2026-11-30').tasks.filter(task => task.ruleId === rule.id && task.date >= '2026-11-16');
+  assert.deepEqual(after.map(task => task.date), ['2026-11-22']);
+});
+
+test('旧库从规则操作日志恢复有效期，重启后不会重复迁移', (t) => {
+  const { data, admin, setTime, close, open } = fixture(t);
+  setTime('2026-11-20T12:00:00+08:00');
+  const rule = data.saveRule(admin, { type: 'teaching', deptId: 'pediatrics', weekday: 1, startDate: '2026-07-06' });
+  data.saveRule(admin, { ...rule, weekday: 3 });
+  const legacy = data.read();
+  delete legacy.ruleHistoryVersion;
+  for (const item of legacy.rules) delete item.history;
+  data.db.prepare('UPDATE app_state SET value = ?').run(JSON.stringify(legacy));
+  close(data);
+
+  const upgraded = open();
+  assert.equal(upgraded.read().rules.find(item => item.id === rule.id).history.length, 1);
+  assert.deepEqual(upgraded.state(admin, '2026-07-01', '2026-07-31').tasks
+    .filter(task => task.ruleId === rule.id && task.date.startsWith('2026-07-')).map(task => task.date), ['2026-07-06', '2026-07-20']);
+  close(upgraded);
+  assert.equal(open().read().rules.find(item => item.id === rule.id).history.length, 1);
+});

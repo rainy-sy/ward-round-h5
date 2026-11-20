@@ -131,6 +131,31 @@ test('视频校验工具未配置时明确拒绝，失败上传清理临时文�
 
 const ffmpeg = process.env.WARD_ROUND_FFMPEG || 'D:/LenovoSoftstore/Install/EVluping/ffmpeg.exe';
 const ffprobe = process.env.WARD_ROUND_FFPROBE || 'D:/LenovoSoftstore/Install/EVluping/ffprobe.exe';
+
+test('接近 15 秒且带音轨的合规视频可以添加水印，编码结果仍不超过 15 秒', {
+  skip: !existsSync(ffmpeg) || !existsSync(ffprobe),
+}, t => {
+  const { db, directory } = fixture(t);
+  const input = path.join(directory, 'limit.mp4');
+  const generated = spawnSync(ffmpeg, [
+    '-v', 'error', '-f', 'lavfi', '-i', 'color=c=blue:s=160x120:r=30:d=14.966666',
+    '-f', 'lavfi', '-i', 'sine=frequency=880:sample_rate=44100:duration=14.976',
+    '-c:v', 'libx264', '-c:a', 'aac', '-pix_fmt', 'yuv420p', '-y', input,
+  ], { windowsHide: true, timeout: 15000, encoding: 'utf8' });
+  assert.equal(generated.status, 0, generated.stderr);
+  const media = createMedia(db, { ffmpegPath: ffmpeg, ffprobePath: ffprobe });
+  const fields = { name: 'limit.mp4', type: 'video/mp4', bytes: readFileSync(input) };
+  const original = media.save(actor, fields);
+  assert.ok(original.duration >= 14.97 && original.duration <= 15);
+  const stamped = media.save(actor, { ...fields, watermark: '张老师 · 2026-11-20 · 李老师' });
+  assert.ok(stamped.duration >= 14.9 && stamped.duration <= 15);
+  const file = media.get(actor, stamped.id, { records: [] });
+  const audio = spawnSync(ffprobe, ['-v', 'error', '-select_streams', 'a:0',
+    '-show_entries', 'stream=codec_name', '-of', 'default=nw=1', file.path],
+  { windowsHide: true, timeout: 15000, encoding: 'utf8' });
+  assert.equal(audio.status, 0, audio.stderr);
+  assert.match(audio.stdout, /codec_name=aac/);
+});
 test('图片在服务端写入真实水印像素，PNG 和 JPEG 返回最终文件元信息', {
   skip: !existsSync(ffmpeg) || !existsSync(ffprobe),
 }, t => {

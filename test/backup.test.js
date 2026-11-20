@@ -2,7 +2,7 @@
 
 const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
-const { existsSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } = require('node:fs');
+const { existsSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, unlinkSync, writeFileSync } = require('node:fs');
 const { tmpdir } = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
@@ -278,4 +278,26 @@ test('列表忽略非系统文件，外部事务或关闭状态不执行备份',
   assert.ok(f.backup.create(f.admin).id);
   f.backup.close();
   assert.throws(() => f.backup.list(f.admin), { status: 503 });
+});
+
+test('自动备份跨服务重启使用最近成功时间，到期和文件丢失时创建新备份', t => {
+  const f = fixture(t);
+  const day = 24 * 60 * 60 * 1000;
+  const initial = Date.parse('2026-11-17T18:00:00+08:00');
+  let now = initial;
+  const settings = { db: f.data.db, directory: f.directory, authorize: f.data.authorizeAdmin, clock: () => now };
+  const first = createBackups(settings);
+  const saved = first.createIfDue(f.admin, day);
+  assert.equal(saved.createdAt, new Date(initial).toISOString());
+  first.close();
+  now += day / 2;
+  const restarted = createBackups(settings);
+  assert.equal(restarted.createIfDue(f.admin, day), null);
+  now += day / 2;
+  const due = restarted.createIfDue(f.admin, day);
+  assert.equal(due.createdAt, new Date(initial + day).toISOString());
+  assert.equal(restarted.createIfDue(f.admin, day), null);
+  unlinkSync(archive(f, due.id));
+  assert.ok(restarted.createIfDue(f.admin, day).id);
+  restarted.close();
 });

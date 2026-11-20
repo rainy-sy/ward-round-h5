@@ -369,6 +369,29 @@ test('其他活动计划仅计入完整覆盖的启用正目标，零目标活�
   assert.equal(teacher['活动计划次数'], '');
 });
 
+test('非教学日和其他活动导出按筛选范围统计去重教师及科室占比', () => {
+  const state = fixture();
+  const base = state.records[0];
+  for (const type of ['non-teaching', 'other']) {
+    state.records = [
+      { ...base, id: 'a1', type, activityTypeId: 'lecture' },
+      { ...base, id: 'a2', type, activityTypeId: 'lecture' },
+      { ...base, id: 'a3', type, activityTypeId: 'lecture', teacherId: 'teacher-c' },
+      { ...base, id: 'b1', type, activityTypeId: 'case', deptId: 'surgery', teacherId: 'teacher-b' },
+      { ...base, id: 'voided', type, activityTypeId: 'lecture', teacherId: 'teacher-d', voidedAt: state.asOf },
+    ];
+    const options = { state, type, from: '2026-11-01', to: '2026-11-30', sort: 'share', dir: 'asc' };
+    const counts = rows => rows.map(row => [row['科室'], row['参与教师数'], row['科室占比']]);
+    assert.deepEqual(counts(summary(options)), [['外科', 1, '25%'], ['内科', 2, '75%']]);
+    assert.deepEqual(counts(summary({ ...options, deptId: 'medicine' })), [['内科', 2, '100%']]);
+    assert.deepEqual(counts(summary({ ...options, teacherId: 'teacher-a' })), [['外科', 0, '0%'], ['内科', 1, '100%']]);
+    if (type === 'other') {
+      assert.deepEqual(counts(summary({ ...options, activityTypeId: 'lecture' })), [['外科', 0, '0%'], ['内科', 2, '100%']]);
+    }
+    assert.deepEqual(counts(summary({ ...options, from: '2026-10-01', to: '2026-10-31' })), [['内科', 0, '—'], ['外科', 0, '—']]);
+  }
+});
+
 test('离线打印页仅接受严格 HTTP 或 HTTPS origin，并生成绝对受控附件地址', () => {
   const state = fixture();
   for (const baseUrl of ['https://ward.example.test:8443', 'http://127.0.0.1:8787/']) {

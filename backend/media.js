@@ -307,7 +307,9 @@ function createMedia(db, options = {}) {
         '-nostdin', '-v', 'error', '-i', filePath(fileName),
         '-map', '0:v:0', '-map', '0:a?', '-vf', filter,
         '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23', '-pix_fmt', 'yuv420p',
-        '-c:a', 'aac', '-movflags', '+faststart', '-y', outputPath,
+        // Leave one AAC frame of headroom for priming and MP4 duration rounding.
+        '-af', 'atrim=duration=14.97', '-c:a', 'aac', '-ar', '48000', '-t', '15',
+        '-movflags', '+faststart', '-y', outputPath,
       ], { cwd: directory, encoding: 'utf8', windowsHide: true, timeout: 45000, maxBuffer: megabyte });
       if (result.error?.code === 'ENOENT') fail(503, '服务端尚未配置 ffmpeg，暂时无法添加视频水印。');
       if (result.error || result.status !== 0) fail(422, '视频水印处理失败，请更换可播放的视频或联系管理员。');

@@ -1,14 +1,18 @@
 'use strict';
 
 const { createHash, randomUUID } = require('node:crypto');
+const { constants: { MAX_STRING_LENGTH } } = require('node:buffer');
 const {
-  closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync,
+  closeSync, existsSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync,
   readdirSync, realpathSync, renameSync, unlinkSync, writeFileSync
 } = require('node:fs');
+const { open, unlink } = require('node:fs/promises');
 const path = require('node:path');
 const { gzipSync, gunzipSync } = require('node:zlib');
 
 const maximumBytes = 512 * 1024 * 1024;
+const maximumJsonBytes = Math.min(maximumBytes, MAX_STRING_LENGTH);
+const latestBackupKey = 'latest_local_backup';
 const uuid = '[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}';
 const idPattern = new RegExp('^' + uuid + '$', 'i');
 const mediaPattern = new RegExp('^' + uuid + '\\.media$', 'i');
@@ -92,7 +96,7 @@ function decode(value, column) {
   return value;
 }
 
-function createBackups({ db, directory, authorize, audit }) {
+function createBackups({ db, directory, authorize, audit, clock = Date.now, validateRestore }) {
   if (!db || typeof authorize !== 'function' || !path.isAbsolute(directory || '')) {
     throw new Error('备份服务需要数据库、绝对存储目录及权限校验。');
   }
@@ -157,7 +161,7 @@ function createBackups({ db, directory, authorize, audit }) {
     return tables[table].rows.map(values => Object.fromEntries(tables[table].columns.map((name, index) => [name, values[index]])));
   }
 
-  function validate(packet, expectedId) {
+  function validate(packet, expectedId, keepFiles = false) {
     assert(keysMatch(packet, ['format', 'version', 'id', 'createdAt', 'tables', 'files']), '备份包结构无效。');
     assert(packet.format === format && packet.version === 1 && packet.id === expectedId && idPattern.test(packet.id), '备份格式或版本不受支持。');
     assert(typeof packet.createdAt === 'string' && Number.isFinite(Date.parse(packet.createdAt))
@@ -187,10 +191,12 @@ function createBackups({ db, directory, authorize, audit }) {
     }
     const files = new Map();
     const attachmentIds = new Set();
+    const fileNames = new Set();
     for (const row of media) {
       assert(typeof row.id === 'string' && idPattern.test(row.id) && !attachmentIds.has(row.id), '备份附件编号无效或重复。');
       attachmentIds.add(row.id);
-      assert(typeof row.file_name === 'string' && mediaPattern.test(row.file_name) && !files.has(row.file_name), '备份附件路径无效或重复。');
+      assert(typeof row.file_name === 'string' && mediaPattern.test(row.file_name) && !fileNames.has(row.file_name), '备份附件路径无效或重复。');
+      fileNames.add(row.file_name);
       const file = packagedFiles.get(row.file_name);
       assert(file && file.attachmentId === row.id, '备份附件内容与元数据不匹配。');
       const size = Number(row.size);
@@ -200,7 +206,7 @@ function createBackups({ db, directory, authorize, audit }) {
       assert(typeof file.sha256 === 'string' && /^[a-f0-9]{64}$/.test(file.sha256), '备份附件校验值无效。');
       const bytes = decodeBase64(file.base64, limit, '备份附件');
       assert(bytes.length === size && hash(bytes) === file.sha256, '备份附件损坏或不完整。');
-      files.set(row.file_name, bytes);
+      if (keepFiles) files.set(row.file_name, bytes);
     }
     const snapshots = rowsFrom(tables, 'app_state');
     assert(snapshots.length === 1 && snapshots[0].key === 'teaching-rounds-demo-v1', '备份业务状态无效。');
@@ -234,26 +240,32 @@ function createBackups({ db, directory, authorize, audit }) {
       name: 'ward-round-' + packet.createdAt.replace(/[:.]/g, '-') + '.json.gz' };
   }
 
-  function load(id) {
-    const file = archivePath(id);
+  function parseArchive(file) {
     let packet;
     let stats;
     try {
       stats = safeFile(file, maximumBytes);
-      const bytes = gunzipSync(readFileSync(file), { maxOutputLength: maximumBytes });
+      const bytes = gunzipSync(readFileSync(file), { maxOutputLength: maximumJsonBytes });
       packet = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
     } catch (error) {
       if (error.status) throw error;
       if (error.code === 'ENOENT') fail(404, '找不到这份备份。');
+      if (error.code === 'ERR_BUFFER_TOO_LARGE') fail(413, '解压后的备份数据超过支持大小。');
       fail(400, '备份文件损坏或超出支持大小。');
     }
-    const decoded = validate(packet, id);
-    return { packet, decoded, metadata: metadata(packet, stats.size), path: file };
+    return { packet, size: stats.size };
+  }
+
+  function load(id, keepFiles = false) {
+    const file = archivePath(id);
+    const { packet, size } = parseArchive(file);
+    const decoded = validate(packet, id, keepFiles);
+    return { decoded, metadata: metadata(packet, size), path: file };
   }
 
   function writeArchive(actor) {
     const id = randomUUID();
-    const packet = { format, version: 1, id, createdAt: new Date().toISOString(), tables: {}, files: [] };
+    const packet = { format, version: 1, id, createdAt: new Date(clock()).toISOString(), tables: {}, files: [] };
     for (const [table, columns] of Object.entries(schemas())) {
       const statement = db.prepare('SELECT * FROM "' + table + '"');
       statement.setReadBigInts(true);
@@ -262,7 +274,15 @@ function createBackups({ db, directory, authorize, audit }) {
         rows: statement.all().map(row => columns.map(column => encode(row[column.name])))
       };
     }
-    for (const row of db.prepare('SELECT id, file_name, size FROM attachments').all()) {
+    const rows = db.prepare('SELECT id, file_name, size FROM attachments').all();
+    let estimatedBytes = Buffer.byteLength(JSON.stringify(packet));
+    for (const row of rows) {
+      estimatedBytes += 4 * Math.ceil(row.size / 3) + Buffer.byteLength(JSON.stringify({
+        fileName: row.file_name, attachmentId: row.id, size: row.size, sha256: '0'.repeat(64), base64: ''
+      })) + 1;
+    }
+    if (estimatedBytes > maximumJsonBytes) fail(413, '备份数据超过512MB，请联系管理员调整存储方案。');
+    for (const row of rows) {
       assert(mediaPattern.test(row.file_name), '附件存储路径无效，无法创建备份。');
       const file = path.join(attachments, row.file_name);
       assert(safeFile(file, 50 * 1024 * 1024).size === row.size, '附件文件不完整，无法创建备份。');
@@ -271,7 +291,7 @@ function createBackups({ db, directory, authorize, audit }) {
     }
     validate(packet, id);
     const json = Buffer.from(JSON.stringify(packet));
-    if (json.length > maximumBytes) fail(413, '备份数据超过512MB，请联系管理员调整存储方案。');
+    if (json.length > maximumJsonBytes) fail(413, '备份数据超过512MB，请联系管理员调整存储方案。');
     const compressed = gzipSync(json);
     if (compressed.length > maximumBytes) fail(413, '备份文件超过512MB。');
     const destination = archivePath(id);
@@ -298,10 +318,82 @@ function createBackups({ db, directory, authorize, audit }) {
     const user = authorized(actor);
     let backup;
     try {
-      return transaction(() => { backup = writeArchive(user); return backup; });
+      return transaction(() => {
+        backup = writeArchive(user);
+        remember(backup);
+        return backup;
+      });
     } catch (error) {
       if (backup) unlinkSync(archivePath(backup.id));
       throw error;
+    }
+  }
+
+  function remember({ id, createdAt }) {
+    db.prepare('INSERT INTO app_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
+      .run(latestBackupKey, JSON.stringify({ id, createdAt }));
+  }
+
+  function createIfDue(actor, intervalMs) {
+    const user = authorized(actor);
+    const value = db.prepare('SELECT value FROM app_meta WHERE key = ?').get(latestBackupKey)?.value;
+    if (value) {
+      try {
+        const latest = JSON.parse(value);
+        const age = new Date(clock()).getTime() - Date.parse(latest.createdAt);
+        if (age >= 0 && age < intervalMs) {
+          safeFile(archivePath(latest.id), maximumBytes);
+          return null;
+        }
+      } catch {
+        // An incomplete marker or a removed archive is due for replacement.
+      }
+    }
+    return create(user);
+  }
+
+  async function importArchive(request, getActor) {
+    authorized(getActor());
+    if (Number(request.headers['content-length']) > maximumBytes) fail(413, '备份文件超过512MB。');
+    const temporary = path.join(backups, randomUUID() + '.import');
+    const handle = await open(temporary, 'wx');
+    let linkedArchive;
+    try {
+      let uploaded = 0;
+      try {
+        for await (const chunk of request.iterator({ destroyOnReturn: false })) {
+          uploaded += chunk.length;
+          if (uploaded > maximumBytes) fail(413, '备份文件超过512MB。');
+          await handle.writeFile(chunk);
+        }
+        await handle.sync();
+      } finally {
+        await handle.close();
+      }
+      const actor = authorized(getActor());
+      const { packet, size } = parseArchive(temporary);
+      const id = packet?.id;
+      assert(typeof id === 'string' && idPattern.test(id), '备份编号无效。');
+      validate(packet, id);
+      const destination = archivePath(id);
+      return transaction(() => {
+        try {
+          linkSync(temporary, destination);
+        } catch (error) {
+          if (error.code === 'EEXIST') fail(409, '系统中已有这份备份，请在列表中选择。');
+          throw error;
+        }
+        linkedArchive = destination;
+        audit?.(actor, 'backup.import', id);
+        return metadata(packet, size);
+      });
+    } catch (error) {
+      if (linkedArchive) unlinkSync(linkedArchive);
+      throw error;
+    } finally {
+      await unlink(temporary).catch(error => {
+        if (error.code !== 'ENOENT') console.error('清理临时备份上传失败：' + error.message);
+      });
     }
   }
 
@@ -323,7 +415,7 @@ function createBackups({ db, directory, authorize, audit }) {
   function restore(actor, id, confirmation) {
     const user = authorized(actor);
     assert(confirmation === '恢复备份', '请输入“恢复备份”确认本次恢复。');
-    const backup = load(id);
+    const backup = load(id, true);
     const createdFiles = [];
     let safetyBackup;
     try {
@@ -343,12 +435,14 @@ function createBackups({ db, directory, authorize, audit }) {
           const rows = table === 'attachments' ? restoredMedia.map(row => data.columns.map(column => row[column])) : data.rows;
           for (const row of rows) insert.run(...row);
         }
+        validateRestore?.();
         db.exec('DELETE FROM app_sessions');
         if (db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get('upload_receipts')) {
           db.exec('DELETE FROM upload_receipts');
         }
         assert(!db.prepare('PRAGMA foreign_key_check').all().length, '恢复数据关联不完整。');
         audit?.(user, 'backup.restore', id);
+        remember(safetyBackup);
         return { restored: true, id, safetyBackupId: safetyBackup.id };
       });
     } catch (error) {
@@ -357,7 +451,7 @@ function createBackups({ db, directory, authorize, audit }) {
     }
   }
 
-  return { create, list, download, restore, close() { closed = true; } };
+  return { create, createIfDue, importArchive, list, download, restore, close() { closed = true; } };
 }
 
 module.exports = { createBackups };

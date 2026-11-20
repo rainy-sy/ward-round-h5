@@ -2,16 +2,34 @@ const assert = require('node:assert/strict');
 const { mkdtempSync, rmSync, realpathSync } = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const http = require('node:http');
 const { createHash } = require('node:crypto');
 const test = require('node:test');
 const { startServer } = require('../server');
 const png = require('./support/png.cjs');
 
-async function setup(t) {
+function proxyRequest(url, { body, ...options }) {
+  return new Promise((resolve, reject) => {
+    const request = http.request(url, options, response => {
+      const chunks = [];
+      response.on('data', chunk => chunks.push(chunk));
+      response.once('error', reject);
+      response.once('end', () => resolve(new Response(response.statusCode === 204 ? null : Buffer.concat(chunks), {
+        status: response.statusCode, headers: response.headers
+      })));
+    });
+    request.once('error', reject);
+    request.end(body);
+  });
+}
+
+async function setup(t, options = {}) {
   const root = realpathSync(os.tmpdir());
   const directory = mkdtempSync(path.join(root, 'ward-features-'));
-  const passwords = { admin: 'features-admin', 'staff-medicine': 'features-staff', 'staff-surgery': 'features-other' };
-  const server = await startServer({ port: 0, dataDirectory: directory, passwords, clock: () => new Date('2026-11-18T12:00:00+08:00') });
+  const passwords = { admin: 'features-admin', 'staff-medicine': 'features-staff', 'staff-surgery': 'features-other', ...options.passwords };
+  const server = await startServer({ port: 0, dataDirectory: directory, clock: () => new Date('2026-11-18T12:00:00+08:00'), ...options, passwords });
+  const proxyHeaders = options.publicOrigin ? { Host: new URL(options.publicOrigin).host, Origin: options.publicOrigin } : {};
+  const send = options.publicOrigin ? proxyRequest : fetch;
   t.after(async () => {
     await new Promise(resolve => server.close(resolve));
     const resolved = realpathSync(directory);
@@ -20,18 +38,23 @@ async function setup(t) {
   function client() {
     let cookie = '';
     async function call(method, endpoint, body, binaryType) {
-      const response = await fetch('http://127.0.0.1:' + server.address().port + endpoint, {
-        method, headers: { ...(cookie ? { Cookie: cookie } : {}), ...(body !== undefined ? { 'Content-Type': binaryType || 'application/json' } : {}) },
+      const response = await send('http://127.0.0.1:' + server.address().port + endpoint, {
+        method, headers: { ...proxyHeaders, ...(cookie ? { Cookie: cookie } : {}), ...(body !== undefined ? { 'Content-Type': binaryType || 'application/json' } : {}) },
         body: body === undefined ? undefined : binaryType ? body : JSON.stringify(body), signal: AbortSignal.timeout(15000)
       });
       if (response.headers.get('set-cookie')) cookie = response.headers.get('set-cookie').split(';')[0];
       return response;
     }
-    return { call, async login(id) { assert.equal((await call('POST', '/api/session', { username: id, password: passwords[id] })).status, 200); } };
+    return { call, async login(id, password = passwords[id]) {
+      const response = await call('POST', '/api/session', { username: id, password });
+      assert.equal(response.status, 200, await response.clone().text());
+    } };
   }
   const admin = client(), staff = client(), other = client();
-  await admin.login('admin'); await staff.login('staff-medicine'); await other.login('staff-surgery');
-  return { admin, staff, other };
+  await admin.login('admin');
+  if (!options.allowedUsers || options.allowedUsers.includes('staff-medicine')) await staff.login('staff-medicine');
+  if (!options.allowedUsers || options.allowedUsers.includes('staff-surgery')) await other.login('staff-surgery');
+  return { admin, staff, other, client };
 }
 
 test('目录、计划、批量排班及应用配置通过真实接口持久化并约束权限', async t => {
@@ -124,4 +147,65 @@ test('管理员备份恢复真实接口使记录回到备份时点并撤销旧�
   const listed = await (await admin.call('GET', '/api/backups')).json();
   assert.ok(listed.backups.length >= 2, '恢复前应保留安全备份');
   assert.equal((await admin.call('GET', '/api/backups/' + backup.id + '/download')).status, 200);
+});
+
+test('异机导入下载的备份，校验后独立确认恢复', async t => {
+  const source = await setup(t);
+  const target = await setup(t);
+  const original = await source.staff.call('POST', '/api/records', {
+    type: 'non-teaching', date: '2026-11-18', teacherId: 'teacher-medicine-1', topic: '异机恢复需要保留这条记录'
+  });
+  assert.equal(original.status, 200);
+  const record = await original.json();
+  const saved = await source.admin.call('POST', '/api/backups', {});
+  assert.equal(saved.status, 201);
+  const archive = await saved.json();
+  const download = await source.admin.call('GET', '/api/backups/' + archive.id + '/download');
+  assert.equal(download.status, 200);
+  const bytes = Buffer.from(await download.arrayBuffer());
+  const upload = (client, file) => client.call('POST', '/api/backups/import', file, 'application/gzip');
+  assert.equal((await upload(target.staff, bytes)).status, 403);
+  assert.equal((await upload(target.admin, Buffer.from('无法解压的文件'))).status, 400);
+  const imported = await upload(target.admin, bytes);
+  assert.equal(imported.status, 201, await imported.clone().text());
+  assert.deepEqual(await imported.json(), archive);
+  assert.equal((await upload(target.admin, bytes)).status, 409);
+  assert.equal((await target.admin.call('GET', '/api/records/' + record.id)).status, 404, '导入文件不修改业务记录');
+  const listed = await (await target.admin.call('GET', '/api/backups')).json();
+  assert.ok(listed.backups.some(candidate => candidate.id === archive.id));
+  const restored = await target.admin.call('POST', '/api/backups/' + archive.id + '/restore', { confirmation: '恢复备份' });
+  assert.equal(restored.status, 200, await restored.clone().text());
+  await target.admin.login('admin');
+  assert.equal((await (await target.admin.call('GET', '/api/records/' + record.id)).json()).topic, '异机恢复需要保留这条记录');
+});
+
+test('备份恢复检查目标网络入口配置，拒绝带默认口令或无法管理的备份并保留旧会话', async t => {
+  const source = await setup(t, { passwords: { 'staff-medicine': 'local-medicine-2026' } });
+  const target = await setup(t, {
+    publicOrigin: 'https://ward.example.test', allowedUsers: ['admin', 'staff-medicine'],
+  });
+  const transfer = async sourceAdmin => {
+    const created = await sourceAdmin.call('POST', '/api/backups', {});
+    assert.equal(created.status, 201);
+    const { id } = await created.json();
+    const download = await sourceAdmin.call('GET', '/api/backups/' + id + '/download');
+    assert.equal(download.status, 200);
+    const imported = await target.admin.call('POST', '/api/backups/import', Buffer.from(await download.arrayBuffer()), 'application/gzip');
+    assert.equal(imported.status, 201);
+    return target.admin.call('POST', '/api/backups/' + id + '/restore', { confirmation: '恢复备份' });
+  };
+  const weak = await transfer(source.admin);
+  assert.equal(weak.status, 409);
+  assert.match((await weak.json()).error, /演示默认密码/);
+  const alternate = { username: 'backup-admin', role: 'admin', deptId: 'medicine', name: '源机教务', password: 'source-admin-unique' };
+  assert.equal((await source.admin.call('POST', '/api/users', alternate)).status, 200);
+  const replacement = source.client();
+  await replacement.login(alternate.username, alternate.password);
+  assert.equal((await replacement.call('POST', '/api/users', { id: 'admin', role: 'staff', deptId: 'medicine', name: '原教务' })).status, 200);
+  const unavailable = await transfer(replacement);
+  assert.equal(unavailable.status, 409);
+  assert.match((await unavailable.json()).error, /访问名单没有可用的教务管理员/);
+  assert.equal((await target.admin.call('GET', '/api/state')).status, 200);
+  assert.equal((await (await target.admin.call('GET', '/api/session')).json()).user.role, 'admin');
+  assert.equal((await (await target.staff.call('GET', '/api/session')).json()).user.id, 'staff-medicine');
 });

@@ -1,4 +1,95 @@
-.admin-extension { margin-top: 14px; }
+.settings-heading {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: center;
+  min-height: 48px;
+  padding: 0 6px;
+  background: var(--surface);
+}
+.settings-heading h1 { font-size: 17px; }
+.settings-heading .back-link { justify-self: start; margin: 0; padding-right: 2px; }
+.settings-heading .settings-system { justify-self: end; padding: 4px 6px; font-size: 13px; }
+.settings-heading .settings-system[aria-current] { background: var(--blue-soft); }
+.settings-tabs {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  background: var(--surface);
+  border-block: 1px solid var(--line);
+}
+.settings-tabs button {
+  position: relative;
+  min-height: 44px;
+  padding: 6px 2px;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 14px;
+}
+.settings-tabs button[aria-current] { color: var(--blue-deep); font-weight: 650; }
+.settings-tabs button[aria-current]::after {
+  position: absolute;
+  right: calc(50% - 12px);
+  bottom: 0;
+  width: 24px;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--blue);
+  content: "";
+}
+.settings-content { margin-top: 12px; }
+.settings-content > .stack > .record-section:first-child { margin-top: 0; }
+.settings-periods { gap: 10px; }
+.settings-period-card { border-inline-start: 4px solid var(--line); }
+.settings-period-card.teaching { border-inline-start-color: var(--blue); }
+.settings-period-card.bedside { border-inline-start-color: var(--green); }
+.settings-period-heading { display: flex; gap: 8px; justify-content: space-between; align-items: center; }
+.settings-period-card > .muted { margin-top: 6px; }
+.settings-period-days { margin-top: 12px; }
+.settings-period-days h3 { margin-bottom: 6px; font-size: 13px; }
+.settings-weekday-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 4px; }
+.settings-weekday-grid span {
+  display: grid;
+  place-items: center;
+  min-height: 35px;
+  padding-block: 3px;
+  border-radius: 6px;
+  background: #f2f5fa;
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.settings-weekday-grid .is-configured { background: var(--blue-soft); color: var(--blue-deep); font-weight: 650; }
+.settings-weekday-grid label { position: relative; }
+.settings-weekday-grid input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+.settings-weekday-grid input:checked + span { background: var(--blue); color: white; font-weight: 650; }
+.settings-weekday-grid input:focus-visible + span { outline: 2px solid var(--blue-deep); outline-offset: 2px; }
+.settings-period-editor { margin-block: 10px; }
+.settings-period-editor summary {
+  cursor: pointer;
+  width: fit-content;
+  padding: 6px 10px;
+  border-radius: 6px;
+  background: var(--blue-soft);
+  color: var(--blue-deep);
+  font-weight: 650;
+}
+.settings-period-form { margin-block: 10px; }
+.settings-period-form fieldset { min-width: 0; padding: 0; margin: 0; border: 0; }
+.settings-period-form legend { margin-bottom: 6px; font-weight: 650; }
+.settings-departments > div { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+.settings-departments .check-field { min-height: 32px; overflow-wrap: anywhere; }
+.settings-departments input { flex-shrink: 0; }
+.settings-rules { margin-top: 10px; }
+.settings-rules > .muted { margin-top: 6px; }
+.settings-rules .rule-row { margin-top: 2px; }
 .admin-extension .admin-section { padding: 0; }
 .admin-summary {
   display: flex;
@@ -13,7 +104,9 @@
 .admin-section[open] > .admin-summary::before { transform: rotate(90deg); }
 .admin-summary-title { flex: 1; font-size: 16px; font-weight: 700; }
 .admin-section-body { padding: 0 13px 15px; }
-.admin-form { padding-top: 2px; }
+.admin-toolbar { display: flex; justify-content: flex-end; }
+.admin-toolbar .btn { min-height: 34px; }
+.admin-form { padding: 10px; border: 1px solid var(--line); border-radius: 8px; background: #f8faff; }
 .admin-list { display: grid; gap: 9px; }
 .admin-item { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 7px; padding: 10px 0; border-top: 1px solid #e3eaf3; }
 .admin-item-main { min-width: 0; overflow-wrap: anywhere; }

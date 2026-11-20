@@ -1,6 +1,6 @@
 (function (global) {
   'use strict';
-  function render(host, { app, query, records = [], row, pageSize = 20 }) {
+  function render(host, { app, query, records = [], row, pageSize = 20, onRecord = id => app.go('record', { id }) }) {
     let disposed = false, busy = false, page = 1, shown = [], total = 0, generation = 0;
     const body = document.createElement('div');
     const controls = document.createElement('div');
@@ -47,7 +47,7 @@
       const target = event.target.closest('[data-record], [data-action="record"]');
       if (!target) return;
       event.stopPropagation();
-      app.go('record', { id: target.dataset.record || target.dataset.value });
+      onRecord(target.dataset.record || target.dataset.value);
     };
     load(1);
     return () => { disposed = true; generation++; body.onclick = null; };
