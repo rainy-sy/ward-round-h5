@@ -145,6 +145,7 @@
     let recording = false;
     let pendingMedia = false;
     let submittedAt;
+    let unconfirmedFiles = [];
     const mediaOptions = { remote: app.remote };
     const updateButton = () => { button.disabled = busy || recording || pendingMedia; };
     const media = RoundMedia.create(form.querySelector('#ward-media'), {
@@ -187,18 +188,26 @@
           attachments, requestId
         });
         committed = true;
-        if (app.remote && attachments.length) {
+        if (app.remote) {
           const savedIds = new Set(record.attachments.map(item => item.id));
-          attachments = attachments.filter(item => !savedIds.has(item.id));
+          attachments = [...attachments, ...unconfirmedFiles].filter(item => !savedIds.has(item.id));
+          unconfirmedFiles = [];
         }
         if (app.isCurrent() && form.isConnected) {
           app.toast('记录已保存');
           app.go('record', { id: record.id, ...calendarContext(params, date) });
         }
       } catch (cause) {
+        if (cause.code === 'SUBMIT_RESPONSE_TIMEOUT') {
+          // The server may have committed the record. Keep these files until the request ID is retried.
+          unconfirmedFiles.push(...attachments);
+          attachments = [];
+        }
         if (!app.isCurrent() || app.handleError(cause)) return;
+        media.clearFeedback();
         error.textContent = committed ? '记录已保存，请从活动列表打开。' : (cause.message || '保存失败，请重试。');
         error.hidden = false;
+        error.scrollIntoView({ block: 'nearest' });
       } finally {
         if ((!committed || app.remote) && attachments.length) {
           try { await RoundMedia.discard(attachments, mediaOptions); } catch (cleanupError) { console.warn(cleanupError); }
@@ -306,8 +315,10 @@
         }
       } catch (error) {
         if (app.isCurrent() && !app.handleError(error)) {
+          editor.clearFeedback();
           message.textContent = error.message || '保存失败，请重试。';
           message.hidden = false;
+          message.scrollIntoView({ block: 'nearest' });
         }
       } finally {
         if ((!saved || app.remote) && uploaded.length) {

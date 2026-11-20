@@ -87,12 +87,25 @@
     return Object.assign(new Error(message), { status });
   }
 
-  async function request(url, options = {}) {
+  async function request(url, options = {}, timeoutMs = 35_000) {
+    const controller = new global.AbortController();
+    const timer = global.setTimeout(() => controller.abort(), timeoutMs);
     let response;
-    try { response = await global.fetch(url, { ...options, credentials: 'same-origin' }); } catch {
+    let body;
+    try {
+      response = await global.fetch(url, { ...options, credentials: 'same-origin', signal: controller.signal });
+      body = await response.json().catch(error => {
+        if (controller.signal.aborted) throw error;
+        return null;
+      });
+    } catch {
+      if (controller.signal.aborted) {
+        throw failure(408, '附件服务响应超时。请稍后再次提交，系统会查询并接续本次上传。');
+      }
       throw failure(0, '无法连接上传服务，请检查网络后重新选择同一文件继续上传。');
+    } finally {
+      global.clearTimeout(timer);
     }
-    const body = await response.json().catch(() => null);
     if (!response.ok) {
       const detail = body?.error?.message || body?.message || body?.error;
       throw failure(response.status, response.status === 401
@@ -172,7 +185,7 @@
     progress(callback, 'saving', loaded, blob.size, resumed);
     const result = await request('/api/uploads/' + encodeURIComponent(ticket.id) + '/complete', {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}'
-    });
+    }, 90_000);
     if (!result.attachment?.id) throw failure(502, '附件保存结果无效，请重新选择同一文件重试。');
     cacheRemove(key);
     progress(callback, 'complete', blob.size, blob.size, resumed);

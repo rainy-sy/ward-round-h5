@@ -103,23 +103,34 @@
   }
 
   async function remoteRequest(url, options, allowedStatuses = []) {
-    let response;
+    const controller = new AbortController();
+    const limit = options.method === "POST" ? 90_000 : 15_000;
+    const timeout = setTimeout(() => controller.abort(), limit);
     try {
-      response = await fetch(url, { ...options, credentials: "same-origin" });
-    } catch {
-      throw new Error("无法连接附件服务，请检查网络后重试。");
-    }
-    if (response.ok || allowedStatuses.includes(response.status)) return response;
+      let response;
+      try {
+        response = await fetch(url, { ...options, credentials: "same-origin", signal: controller.signal });
+      } catch {
+        throw new Error("无法连接附件服务，请检查网络后重试。");
+      }
+      const noContent = response.status === 204 || allowedStatuses.includes(response.status);
+      const body = noContent ? null : await response.json().catch(() => null);
+      if (response.ok || noContent) return body;
 
-    const body = await response.json().catch(() => null);
-    const detail = body?.error?.message || body?.message || body?.error;
-    const message = response.status === 401
-      ? "登录已失效，请重新登录后继续。"
-      : (typeof detail === "string" ? detail : "附件请求失败，请重试。");
-    const error = new Error(message);
-    error.status = response.status;
-    if (response.status === 401) globalThis.dispatchEvent?.(new Event("round:session-expired"));
-    throw error;
+      const detail = body?.error?.message || body?.message || body?.error;
+      const message = response.status === 401
+        ? "登录已失效，请重新登录后继续。"
+        : (typeof detail === "string" ? detail : "附件请求失败，请重试。");
+      const error = new Error(message);
+      error.status = response.status;
+      if (response.status === 401) globalThis.dispatchEvent?.(new Event("round:session-expired"));
+      throw error;
+    } catch (error) {
+      if (controller.signal.aborted) throw new Error("等待附件服务响应超时，可在当前表单重试。");
+      throw error;
+    } finally {
+      clearTimeout(timeout);
+    }
   }
 
   async function discard(attachments, { remote = false } = {}) {
@@ -156,8 +167,7 @@
           uploaded.push(attachment);
           continue;
         }
-        const response = await remoteRequest("/api/attachments", { method: "POST", headers, body: record.blob });
-        const result = await response.json().catch(() => null);
+        const result = await remoteRequest("/api/attachments", { method: "POST", headers, body: record.blob });
         const attachment = result?.attachment || result;
         if (!attachment || typeof attachment.id !== "string") throw new Error("附件服务未返回有效编号。");
         uploaded.push(attachment);
@@ -509,9 +519,17 @@
           }
           if (destroyed) throw new Error("表单已关闭，附件保存取消。");
           if (!records.length) return [];
-          if (remote) return await uploadRemote(records, () => destroyed, { deptId, teacherId, recordId, onProgress: progress => {
-            if (!destroyed) feedback.textContent = progress.phase === 'saving' ? '上传完成，正在校验并保存材料…' : `当前文件 ${progress.percent}%${progress.resumed ? '，继续上传未完成部分' : ''}`;
-          } });
+          if (remote) {
+            const uploaded = await uploadRemote(records, () => destroyed, { deptId, teacherId, recordId, onProgress: progress => {
+              if (destroyed) return;
+              if (progress.phase === "hashing") feedback.textContent = "正在读取材料…";
+              else if (progress.phase === "saving") feedback.textContent = "当前文件已上传，正在等待服务端校验和保存…";
+              else if (progress.phase === "complete") feedback.textContent = "当前文件已保存。";
+              else feedback.textContent = `当前文件 ${progress.percent}%${progress.resumed ? "，继续上传未完成部分" : ""}`;
+            } });
+            if (!destroyed) feedback.textContent = "材料已保存，正在提交记录…";
+            return uploaded;
+          }
           await accessStore("readwrite", (store) => records.forEach((entry) => store.put(entry)));
           const attachments = records.map(({ blob, ...metadata }) => metadata);
           if (destroyed) {
@@ -519,11 +537,15 @@
             throw new Error("表单已关闭，附件保存取消。");
           }
           return attachments;
+        } catch (error) {
+          if (!destroyed) feedback.textContent = "";
+          throw error;
         } finally {
           saving = false;
           update();
         }
       },
+      clearFeedback: () => { if (!destroyed) feedback.textContent = ""; },
       discard: (attachments) => discard(attachments, { remote }),
       destroy() {
         if (destroyed) return;

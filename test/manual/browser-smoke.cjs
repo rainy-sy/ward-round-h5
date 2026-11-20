@@ -332,8 +332,51 @@ async function run() {
     await until(() => evaluate('!!document.querySelector(".media-draft") && !document.querySelector("#ward-report-form button[type=submit]").disabled'), 'Audio draft missing');
     await mobile('Report form');
     await screenshot('staff-report-form');
+    await evaluate(`(() => {
+      const fetchReal = window.fetch;
+      window.fetch = (url, options) => {
+        if (url === '/api/records' && options?.method === 'POST') {
+          window.fetch = fetchReal;
+          return Promise.resolve(new Response(JSON.stringify({ error: '验收模拟：记录暂时无法保存' }),
+            { status: 409, headers: { 'Content-Type': 'application/json' } }));
+        }
+        return fetchReal(url, options);
+      };
+    })()`);
+    await submit('#ward-report-form');
+    await until(() => evaluate('!document.querySelector("#ward-report-form [role=alert]").hidden && !document.querySelector("#ward-report-form button[type=submit]").disabled'), 'Rejected record did not restore the form');
+    assert.match(await evaluate('document.querySelector("#ward-report-form [role=alert]").textContent'), /记录暂时无法保存/);
+    assert.equal(await evaluate('document.querySelector("#ward-report-form [name=topic]").value'), '手机自动化验收非排班记录');
+    assert.ok(await evaluate('!!document.querySelector("#ward-report-form .media-draft") && !document.querySelector("#ward-report-form").textContent.includes("正在提交记录")'));
+    checks.push('Rejected record clears attachment saving status and retains the draft for retry');
+    await evaluate(`(() => {
+      const fetchReal = window.fetch;
+      const AbortControllerReal = window.AbortController;
+      const controllers = new WeakMap();
+      window.AbortController = class extends AbortControllerReal {
+        constructor() { super(); controllers.set(this.signal, this); }
+      };
+      window.fetch = async (url, options) => {
+        if (url !== '/api/records' || options?.method !== 'POST') return fetchReal(url, options);
+        window.fetch = fetchReal;
+        window.AbortController = AbortControllerReal;
+        const controller = controllers.get(options.signal);
+        const response = await fetchReal(url, options);
+        if (response.ok && controller) controller.abort();
+        return response;
+      };
+    })()`);
+    await submit('#ward-report-form');
+    await until(() => evaluate('document.querySelector("#ward-report-form [role=alert]")?.textContent.includes("保存结果超时") && !document.querySelector("#ward-report-form button[type=submit]").disabled'), 'Record response timeout did not restore the form');
+    const committedRecord = await evaluate('fetch("/api/records?type=non-teaching").then(r=>r.json()).then(result=>result.records.find(row=>row.topic==="手机自动化验收非排班记录"))');
+    assert.ok(committedRecord?.id && committedRecord.attachments.length === 1, 'The initial request saved its record and kept its attachment');
     await submit('#ward-report-form');
     await until(() => evaluate('!!document.querySelector("#memo-form")'), 'Saved record detail missing');
+    assert.equal(await evaluate('new URLSearchParams(location.hash.split("?")[1]).get("id")'), committedRecord.id);
+    const submittedRecords = await evaluate('fetch("/api/records?type=non-teaching").then(r=>r.json()).then(result=>result.records.filter(row=>row.topic==="手机自动化验收非排班记录"))');
+    assert.equal(submittedRecords.length, 1);
+    assert.deepEqual(submittedRecords[0].attachments, committedRecord.attachments);
+    checks.push('Timed-out record response can be retried without losing the committed attachment or duplicating the record');
     assert.match(await evaluate('document.querySelector("#app").textContent'), /非教学日完成/);
     assert.ok(await evaluate('Array.from(document.querySelectorAll("a")).some(link=>/\\/api\\/records\\/.+\\/export/.test(link.getAttribute("href")||""))'));
     const recordExport = await evaluate('(async()=>{const link=Array.from(document.querySelectorAll("a")).find(item=>/\\/api\\/records\\/.+\\/export/.test(item.getAttribute("href")||""));'

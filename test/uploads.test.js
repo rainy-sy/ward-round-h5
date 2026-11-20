@@ -54,7 +54,7 @@ function response(status, body) {
   return { ok: status >= 200 && status < 300, status, json: async () => body };
 }
 
-function frontend(f, { storage = new Map(), user = actor, interruptPart } = {}) {
+function frontend(f, { storage = new Map(), user = actor, interruptPart, stallCompletion } = {}) {
   const calls = [];
   const events = [];
   let currentUser = user;
@@ -77,7 +77,14 @@ function frontend(f, { storage = new Map(), user = actor, interruptPart } = {}) 
         }
         return response(200, f.uploads.putPart(currentUser, id, Number(match[2]), new Uint8Array(await options.body.arrayBuffer())));
       }
-      if (match[3]) return response(200, f.uploads.complete(currentUser, id));
+      if (match[3]) {
+        const completed = response(200, f.uploads.complete(currentUser, id));
+        if (!stallCompletion) return completed;
+        const untilAborted = () => new Promise((_resolve, reject) => {
+          options.signal.addEventListener('abort', () => reject(options.signal.reason), { once: true });
+        });
+        return stallCompletion === 'headers' ? untilAborted() : { ...completed, json: untilAborted };
+      }
       return response(200, f.uploads.status(currentUser, id));
     } catch (error) {
       if (error instanceof TypeError) throw error;
@@ -85,7 +92,8 @@ function frontend(f, { storage = new Map(), user = actor, interruptPart } = {}) 
     }
   };
   const globals = {
-    fetch, Uint8Array, Uint32Array, ArrayBuffer, Blob, Event, TextEncoder,
+    fetch, Uint8Array, Uint32Array, ArrayBuffer, Blob, Event, TextEncoder, AbortController, clearTimeout,
+    setTimeout: stallCompletion ? (callback, delay) => setTimeout(callback, delay === 90_000 ? 5 : delay) : setTimeout,
     localStorage: {
       getItem: (key) => storage.get(key) ?? null,
       setItem: (key, value) => storage.set(key, value),
@@ -216,6 +224,28 @@ test('HTTP无SubtleCrypto中断后重开页面，仅补未收分片并清除续�
   assert.ok(progress.some((state) => state.resumed && state.loaded === partSize));
   assert.equal(progress.at(-1).phase, 'complete');
   assert.ok(resumed.calls.every((call) => call.credentials === 'same-origin'));
+});
+
+test('完成请求超时后同一表单再次提交可取回已保存附件', async (t) => {
+  for (const stallCompletion of ['headers', 'body']) {
+    await t.test(stallCompletion, async (t) => {
+      const f = fixture(t);
+      const browser = frontend(f, { stallCompletion });
+      const blob = new Blob([Buffer.from('待取回保存回执的文件')], { type: 'audio/webm' });
+      const options = { name: '保存回执.webm' };
+      await assert.rejects(browser.api.send(blob, options), { status: 408, message: /响应超时/ });
+      assert.equal(browser.storage.size, 1);
+      assert.equal(f.attempts(), 1);
+
+      const initialCallCount = browser.calls.length;
+      const recovered = await browser.api.send(blob, options);
+      const retryCalls = browser.calls.slice(initialCallCount);
+      assert.equal(recovered.id, f.attachments[0].attachment.id);
+      assert.deepEqual(retryCalls.map(call => call.method), ['GET', 'GET']);
+      assert.equal(f.attempts(), 1);
+      assert.equal(browser.storage.size, 0);
+    });
+  }
 });
 
 test('续传缓存按实际登录账号隔离，未登录触发会话过期事件', async (t) => {
