@@ -10,7 +10,7 @@ const RoundStore = require('../demo/store');
 async function setup(t) {
   const root = realpathSync(os.tmpdir());
   const directory = mkdtempSync(path.join(root, 'ward-unscheduled-'));
-  const passwords = { admin: 'unscheduled-admin', 'staff-medicine': 'unscheduled-staff' };
+  const passwords = { admin: 'unscheduled-admin', 'teacher1': 'unscheduled-staff' };
   const server = await startServer({ port: 0, dataDirectory: directory, passwords, clock: () => new Date('2026-11-18T12:00:00+08:00') });
   t.after(async () => {
     await new Promise(resolve => server.close(resolve));
@@ -30,7 +30,7 @@ async function setup(t) {
     return { call, async login(id) { assert.equal((await call('POST', '/api/session', { username: id, password: passwords[id] })).status, 200); } };
   }
   const admin = client(), staff = client();
-  await admin.login('admin'); await staff.login('staff-medicine');
+  await admin.login('admin'); await staff.login('teacher1');
   return { admin, staff, directory };
 }
 

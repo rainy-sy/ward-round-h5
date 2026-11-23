@@ -10,7 +10,7 @@ const { createReminders } = require('../backend/reminders');
 async function setup(t) {
   const root = realpathSync(os.tmpdir());
   const directory = mkdtempSync(path.join(root, 'ward-reminders-'));
-  const passwords = { admin: 'reminders-admin', 'staff-medicine': 'reminders-staff', 'staff-surgery': 'reminders-other' };
+  const passwords = { admin: 'reminders-admin', 'teacher1': 'reminders-staff', 'teacher2': 'reminders-other' };
   const server = await startServer({ port: 0, dataDirectory: directory, passwords, clock: () => new Date('2026-11-18T12:00:00+08:00') });
   t.after(async () => {
     await new Promise(resolve => server.close(resolve));
@@ -30,7 +30,7 @@ async function setup(t) {
     return { call, async login(id) { assert.equal((await call('POST', '/api/session', { username: id, password: passwords[id] })).status, 200); } };
   }
   const admin = client(), staff = client();
-  await admin.login('admin'); await staff.login('staff-medicine');
+  await admin.login('admin'); await staff.login('teacher1');
   return { admin, staff };
 }
 
@@ -75,7 +75,7 @@ test('检查并生成待接入提醒幂等，停用规则取消待处理条目',
     assert.equal(job.reminderDate, '2026-11-18');
     assert.equal(job.status, 'pending');
     assert.equal(job.channelStatus, 'unconfigured');
-    assert.equal(job.userId, 'staff-medicine', '只有任务本科室人员进入提醒队列');
+    assert.equal(job.userId, 'teacher1', '只有任务本科室人员进入提醒队列');
     assert.match(job.reason, /尚未配置钉钉工作通知/);
   }
 

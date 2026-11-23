@@ -529,10 +529,10 @@ function requestHandler(data, media, network) {
 
 function localPasswords() {
   return {
-    admin: process.env.WARD_ROUND_ADMIN_PASSWORD || 'local-admin-2026',
-    'staff-medicine': process.env.WARD_ROUND_MEDICINE_PASSWORD || 'local-medicine-2026',
-    'staff-surgery': process.env.WARD_ROUND_SURGERY_PASSWORD || 'local-surgery-2026',
-    'staff-pediatrics': process.env.WARD_ROUND_PEDIATRICS_PASSWORD || 'local-pediatrics-2026'
+    admin: process.env.WARD_ROUND_ADMIN_PASSWORD || '123456',
+    'teacher1': process.env.WARD_ROUND_MEDICINE_PASSWORD || '123456',
+    'teacher2': process.env.WARD_ROUND_SURGERY_PASSWORD || '123456',
+    'teacher3': process.env.WARD_ROUND_PEDIATRICS_PASSWORD || '123456'
   };
 }
 
@@ -554,13 +554,13 @@ function validateEntryAccounts(data, network, restoring = false) {
       reject('备份中的访问名单没有可用的教务管理员。请在本机管理入口核对账号后再恢复。');
     }
   }
-  if (network.external && data.hasDefaultCredentials(network.allowedUsers)) {
+  if (network.external && !network.allowDemoPassword && data.hasDefaultCredentials(network.allowedUsers)) {
     reject(restoring ? '备份仍含启用的演示默认密码。请在本机管理入口恢复并重置密码后重新创建备份。'
       : '当前数据库仍有启用的演示默认密码。请先在本机管理页面重置密码或停用对应账号。');
   }
 }
 
-function networkConfiguration({ host, publicOrigin, tlsKey, tlsCert }) {
+function networkConfiguration({ host, publicOrigin, tlsKey, tlsCert, allowDemoPassword = false }) {
   if (!['127.0.0.1', '0.0.0.0'].includes(host)) {
     throw new Error('WARD_ROUND_HOST 可配置为 127.0.0.1 或 0.0.0.0。');
   }
@@ -580,7 +580,7 @@ function networkConfiguration({ host, publicOrigin, tlsKey, tlsCert }) {
   }
   const external = host !== '127.0.0.1' || (origin && !['127.0.0.1', 'localhost'].includes(origin.hostname));
   return {
-    host, origin, external: Boolean(external),
+    host, origin, external: Boolean(external), allowDemoPassword: Boolean(allowDemoPassword),
     secure: Boolean(tlsKey) || origin?.protocol === 'https:',
     tls: tlsKey ? { key: readFileSync(tlsKey), cert: readFileSync(tlsCert) } : null
   };
@@ -620,13 +620,14 @@ async function startServer({
   publicOrigin = process.env.WARD_ROUND_PUBLIC_ORIGIN,
   tlsKey = process.env.WARD_ROUND_TLS_KEY,
   tlsCert = process.env.WARD_ROUND_TLS_CERT,
+  allowDemoPassword = process.env.WARD_ROUND_ALLOW_DEMO_PASSWORD === '1',
   lateGrantHours = Number(process.env.WARD_ROUND_LATE_GRANT_HOURS || 48),
   reminderIntervalMs = Number(process.env.WARD_ROUND_REMINDER_INTERVAL_MS ?? 60000),
   httpRedirectPorts = process.env.WARD_ROUND_HTTP_REDIRECT_PORTS || [],
   allowedUsers = process.env.WARD_ROUND_ALLOWED_USERS?.split(',').map(value => value.trim()).filter(Boolean)
 } = {}) {
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error('无效的端口。');
-  const network = networkConfiguration({ host, publicOrigin, tlsKey, tlsCert });
+  const network = networkConfiguration({ host, publicOrigin, tlsKey, tlsCert, allowDemoPassword });
   const redirectPorts = redirectConfiguration(httpRedirectPorts, network, port);
   network.dataDirectory = dataDirectory;
   network.clock = clock || (() => new Date());

@@ -45,12 +45,12 @@ npm start
 
 | 角色或科室 | 账号 | 本机演示密码 |
 | --- | --- | --- |
-| 教务管理员 | `admin` | `local-admin-2026` |
-| 科室人员 · 内科 | `staff-medicine` | `local-medicine-2026` |
-| 科室人员 · 外科 | `staff-surgery` | `local-surgery-2026` |
-| 科室人员 · 儿科 | `staff-pediatrics` | `local-pediatrics-2026` |
+| 教务管理员 | `admin` | `123456` |
+| 科室人员 · 内科 | `teacher1` | `123456` |
+| 科室人员 · 外科 | `teacher2` | `123456` |
+| 科室人员 · 儿科 | `teacher3` | `123456` |
 
-已部署系统可在「管理设置 → 系统管理 → 账号管理」新增、停用账号或重置密码。网络入口要求启用账号更换演示默认口令后方可启动。
+本机演示库与局域网入口使用同一套账号和统一口令 `123456`。正式部署时，通过账号管理为各账号重置独立口令，或用 `WARD_ROUND_ADMIN_PASSWORD`、`WARD_ROUND_MEDICINE_PASSWORD`、`WARD_ROUND_SURGERY_PASSWORD`、`WARD_ROUND_PEDIATRICS_PASSWORD` 在首次建库时指定口令，替换统一口令后即恢复默认口令拦截。仅内部演示且需要保留统一口令时，设置 `WARD_ROUND_ALLOW_DEMO_PASSWORD=1` 显式放行。
 
 ## 交付状态
 
@@ -103,9 +103,9 @@ npm start
 | 初始账号 | 首次创建时设置密码的变量 |
 | --- | --- |
 | `admin` | `WARD_ROUND_ADMIN_PASSWORD` |
-| `staff-medicine` | `WARD_ROUND_MEDICINE_PASSWORD` |
-| `staff-surgery` | `WARD_ROUND_SURGERY_PASSWORD` |
-| `staff-pediatrics` | `WARD_ROUND_PEDIATRICS_PASSWORD` |
+| `teacher1` | `WARD_ROUND_MEDICINE_PASSWORD` |
+| `teacher2` | `WARD_ROUND_SURGERY_PASSWORD` |
+| `teacher3` | `WARD_ROUND_PEDIATRICS_PASSWORD` |
 
 初始账户可在创建后按实际人员调整，后续在账号管理中重置密码，重置或停用会使原会话失效。正式录入前核对初始科室和排班。
 

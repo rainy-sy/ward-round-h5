@@ -53,9 +53,9 @@ test('临时任务按科室派发、代报去重并计入活动目标', async t 
   const clock = () => new Date(now);
   server = await startServer({ port: 0, dataDirectory: directory, clock });
 
-  const admin = client(server, 'admin', 'local-admin-2026');
-  const reporter = client(server, 'staff-medicine', 'local-medicine-2026');
-  const other = client(server, 'staff-surgery', 'local-surgery-2026');
+  const admin = client(server, 'admin', '123456');
+  const reporter = client(server, 'teacher1', '123456');
+  const other = client(server, 'teacher2', '123456');
   await Promise.all([admin.login(), reporter.login(), other.login()]);
   await value(admin.send('POST', '/api/users', {
     username: 'acting-teacher', name: '张老师', role: 'staff', deptId: 'medicine', password: 'acting-teacher-test',
@@ -95,7 +95,7 @@ test('临时任务按科室派发、代报去重并计入活动目标', async t 
   const [record, retried] = await Promise.all([1, 2].map(() => value(reporter.send('POST', '/api/records', report))));
   assert.equal(record.id, retried.id);
   assert.equal(record.teacherId, 'acting-teacher');
-  assert.equal(record.userId, 'staff-medicine');
+  assert.equal(record.userId, 'teacher1');
   assert.equal(record.completion, 'done');
   assert.equal(record.memo.transcript, '录音原文');
   assert.equal(record.memo.status, 'draft');

@@ -26,7 +26,7 @@ function proxyRequest(url, { body, ...options }) {
 async function setup(t, options = {}) {
   const root = realpathSync(os.tmpdir());
   const directory = mkdtempSync(path.join(root, 'ward-features-'));
-  const passwords = { admin: 'features-admin', 'staff-medicine': 'features-staff', 'staff-surgery': 'features-other', ...options.passwords };
+  const passwords = { admin: 'features-admin', 'teacher1': 'features-staff', 'teacher2': 'features-other', ...options.passwords };
   const server = await startServer({ port: 0, dataDirectory: directory, clock: () => new Date('2026-11-18T12:00:00+08:00'), ...options, passwords });
   const proxyHeaders = options.publicOrigin ? { Host: new URL(options.publicOrigin).host, Origin: options.publicOrigin } : {};
   const send = options.publicOrigin ? proxyRequest : fetch;
@@ -52,8 +52,8 @@ async function setup(t, options = {}) {
   }
   const admin = client(), staff = client(), other = client();
   await admin.login('admin');
-  if (!options.allowedUsers || options.allowedUsers.includes('staff-medicine')) await staff.login('staff-medicine');
-  if (!options.allowedUsers || options.allowedUsers.includes('staff-surgery')) await other.login('staff-surgery');
+  if (!options.allowedUsers || options.allowedUsers.includes('teacher1')) await staff.login('teacher1');
+  if (!options.allowedUsers || options.allowedUsers.includes('teacher2')) await other.login('teacher2');
   return { admin, staff, other, client };
 }
 
@@ -83,10 +83,10 @@ test('目录、计划、批量排班及应用配置通过真实接口持久化�
   assert.equal(forbidden.status, 403);
   const scoped = await (await staff.call('GET', '/api/state')).json();
   assert.ok(scoped.records.every(record => record.type !== 'other'));
-  const staffUser = after.users.find(user => user.id === 'staff-medicine');
+  const staffUser = after.users.find(user => user.id === 'teacher1');
   assert.equal((await admin.call('POST', '/api/users', { ...staffUser, applicationIds: ['teaching'] })).status, 200);
   assert.equal((await (await staff.call('GET', '/api/session')).json()).user, null, '修改个人应用权限后旧会话应失效');
-  await staff.login('staff-medicine');
+  await staff.login('teacher1');
   assert.equal((await staff.call('POST', '/api/records', { type: 'non-teaching', date: '2026-11-18', teacherId: 'teacher-medicine-1', topic: '无权使用此应用' })).status, 403);
   const namedUser = { username: 'constructor', name: '边界账号', deptId: 'medicine', role: 'staff', password: 'edge-account-2026', applicationIds: [] };
   assert.equal((await admin.call('POST', '/api/users', namedUser)).status, 200, '合法用户名不得命中对象继承属性');
@@ -180,9 +180,9 @@ test('异机导入下载的备份，校验后独立确认恢复', async t => {
 });
 
 test('备份恢复检查目标网络入口配置，拒绝带默认口令或无法管理的备份并保留旧会话', async t => {
-  const source = await setup(t, { passwords: { 'staff-medicine': 'local-medicine-2026' } });
+  const source = await setup(t, { passwords: { 'teacher1': '123456' } });
   const target = await setup(t, {
-    publicOrigin: 'https://ward.example.test', allowedUsers: ['admin', 'staff-medicine'],
+    publicOrigin: 'https://ward.example.test', allowedUsers: ['admin', 'teacher1'],
   });
   const transfer = async sourceAdmin => {
     const created = await sourceAdmin.call('POST', '/api/backups', {});
@@ -207,5 +207,5 @@ test('备份恢复检查目标网络入口配置，拒绝带默认口令或无�
   assert.match((await unavailable.json()).error, /访问名单没有可用的教务管理员/);
   assert.equal((await target.admin.call('GET', '/api/state')).status, 200);
   assert.equal((await (await target.admin.call('GET', '/api/session')).json()).user.role, 'admin');
-  assert.equal((await (await target.staff.call('GET', '/api/session')).json()).user.id, 'staff-medicine');
+  assert.equal((await (await target.staff.call('GET', '/api/session')).json()).user.id, 'teacher1');
 });

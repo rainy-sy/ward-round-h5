@@ -11,10 +11,10 @@ const sessionLifeMs = 12 * 60 * 60 * 1000;
 const tokenPattern = /^[A-Za-z0-9_-]{43}$/;
 const datePattern = /^\d{4}-\d{2}-\d{2}$/;
 const defaultPasswords = Object.freeze({
-  admin: 'local-admin-2026',
-  'staff-medicine': 'local-medicine-2026',
-  'staff-surgery': 'local-surgery-2026',
-  'staff-pediatrics': 'local-pediatrics-2026'
+  admin: '123456',
+  'teacher1': '123456',
+  'teacher2': '123456',
+  'teacher3': '123456'
 });
 
 function fail(status, message) {
@@ -212,7 +212,7 @@ function createData({ databasePath, passwords, clock = () => new Date(), lateGra
         .map((user) => ({ id: user.id, name: user.name, deptId: user.deptId, active: user.active !== false }));
       const currentIds = new Set(current.map(user => user.id));
       const accountIds = new Set(users.map(user => user.id));
-      const seedAliases = new Map([['teacher-surgery', 'staff-surgery'], ['teacher-pediatrics', 'staff-pediatrics']]);
+      const seedAliases = new Map([['teacher-surgery', 'teacher2'], ['teacher-pediatrics', 'teacher3']]);
       for (const teacher of snapshot.teachers || []) {
         if (!teacher?.id || currentIds.has(teacher.id)) continue;
         const matchingSeedAccount = current.find(item => item.id === seedAliases.get(teacher.id)

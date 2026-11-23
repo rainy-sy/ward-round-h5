@@ -10,8 +10,8 @@ const clock = () => new Date('2026-11-17T18:00:00+08:00');
 const png = require('./support/png.cjs')();
 const passwords = {
   admin: 'test-admin-only',
-  'staff-pediatrics': 'test-pediatrics-only',
-  'staff-surgery': 'test-surgery-only'
+  'teacher3': 'test-pediatrics-only',
+  'teacher2': 'test-surgery-only'
 };
 
 const stop = server => new Promise((resolve, reject) =>
@@ -73,8 +73,8 @@ test('教务排班、科室上报、统计数据共享及重启恢复', async t 
   const wrong = await guest.send('POST', '/api/session', { json: { username: 'admin', password: 'wrong' } });
   assert.equal(wrong.status, 401);
   await admin.login('admin');
-  await staff.login('staff-pediatrics');
-  await other.login('staff-surgery');
+  await staff.login('teacher3');
+  await other.login('teacher2');
 
   const schedule = { type: 'teaching', deptId: 'pediatrics', weekday: 2, startDate: day };
   assert.equal((await staff.send('POST', '/api/rules', { json: schedule })).status, 403);
@@ -85,7 +85,7 @@ test('教务排班、科室上报、统计数据共享及重启恢复', async t 
   assert.ok(task);
 
   const upload = await staff.send('POST', '/api/attachments', {
-    bytes: png, headers: { 'Content-Type': 'image/png', 'X-Filename': encodeURIComponent('附图.png'), 'X-Teacher-Id': 'staff-pediatrics' }
+    bytes: png, headers: { 'Content-Type': 'image/png', 'X-Filename': encodeURIComponent('附图.png'), 'X-Teacher-Id': 'teacher3' }
   });
   assert.equal(upload.status, 201);
   const attachment = await upload.json();
@@ -98,7 +98,7 @@ test('教务排班、科室上报、统计数据共享及重启恢复', async t 
     type: 'teaching',
     taskId: task.id,
     date: day,
-    teacherId: 'staff-pediatrics',
+    teacherId: 'teacher3',
     topic: '儿科查房联调记录',
     requestId: 'pediatrics-2026-11-17',
     attachments: [{ id: attachment.id }]
@@ -110,7 +110,7 @@ test('教务排班、科室上报、统计数据共享及重启恢复', async t 
   assert.deepEqual(attempts.map(response => response.status), [200, 200]);
   const [record, retry] = await Promise.all(attempts.map(response => response.json()));
   assert.equal(record.id, retry.id);
-  assert.equal(record.userId, 'staff-pediatrics');
+  assert.equal(record.userId, 'teacher3');
   assert.equal(record.completion, 'done');
   assert.equal((await staff.send('POST', '/api/records', {
     json: { ...report, requestId: 'independent-duplicate' }

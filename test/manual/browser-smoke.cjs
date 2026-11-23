@@ -84,7 +84,7 @@ async function run() {
   fs.mkdirSync(output, { recursive: true });
   const passwords = {
     admin: randomBytes(20).toString('base64url'),
-    'staff-medicine': randomBytes(20).toString('base64url')
+    'teacher1': randomBytes(20).toString('base64url')
   };
   const checks = [];
   const clock = () => new Date('2026-11-18T12:00:00+08:00');
@@ -320,7 +320,7 @@ async function run() {
     checks.push('Statistics shortcuts use business week and quarter with lead and department totals');
 
     await click('document.querySelector("#logout-button")');
-    await login('staff-medicine');
+    await login('teacher1');
     await route('teaching');
     await until(() => evaluate('!!document.querySelector(".calendar-grid [data-action=date]")'), 'Teaching calendar missing');
     await click('document.querySelector("[data-action=month-open]")');
@@ -641,7 +641,7 @@ async function run() {
     assert.equal(temporaryTask.source, 'temporary');
     await mobile('Temporary task management');
     await click(select('#logout-button'));
-    await login('staff-medicine');
+    await login('teacher1');
     const notice = '.notice-list [data-value="' + temporaryTask.id + '"]';
     await until(() => evaluate('!!' + select(notice)), 'Department did not see temporary task on its workbench');
     await click(select(notice));
@@ -655,7 +655,7 @@ async function run() {
     await submit('#ward-report-form');
     await until(() => evaluate('!!' + select('#memo-form')), 'Temporary report did not save');
     const temporaryRecord = await evaluate('fetch("/api/state").then(r=>r.json()).then(s=>s.records.find(r=>r.taskId===' + JSON.stringify(temporaryTask.id) + '))');
-    assert.equal(temporaryRecord.userId, 'staff-medicine');
+    assert.equal(temporaryRecord.userId, 'teacher1');
     assert.equal(temporaryRecord.teacherId, alternateTeacherId);
     assert.equal(temporaryRecord.activityTypeId, activityType.id);
     assert.equal(temporaryRecord.date, today);

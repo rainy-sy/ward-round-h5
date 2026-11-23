@@ -12,7 +12,7 @@ const { startServer } = require('../server');
 const { createTestTls } = require('./support/tls.cjs');
 
 const origin = 'https://localhost';
-const passwords = { admin: 'unified-entry-admin-only', 'staff-medicine': 'unified-entry-staff-only' };
+const passwords = { admin: 'unified-entry-admin-only', 'teacher1': 'unified-entry-staff-only' };
 const close = server => !server.listening ? Promise.resolve()
   : new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
 
@@ -69,7 +69,7 @@ function request(server, { secure = false, method = 'GET', endpoint = '/', body,
   });
 }
 
-async function login(server, tls, username = 'staff-medicine') {
+async function login(server, tls, username = 'teacher1') {
   const response = await request(server, { secure: true, ca: tls.ca, method: 'POST', endpoint: '/api/session',
     headers: { Origin: origin }, body: { username, password: passwords[username] } });
   assert.equal(response.status, 200, response.body);
@@ -112,7 +112,7 @@ test('旧 HTTP 的 GET 和 HEAD 跳转到唯一 HTTPS 地址，TLS 登录及同�
   const cookie = await login(server, f.tls);
   const state = await request(server, { secure: true, ca: f.tls.ca, cookie, endpoint: '/api/state' });
   assert.equal(state.status, 200, state.body);
-  assert.equal(JSON.parse(state.body).users.find(user => user.id === 'staff-medicine').deptId, 'medicine');
+  assert.equal(JSON.parse(state.body).users.find(user => user.id === 'teacher1').deptId, 'medicine');
   assert.equal((await request(server, { secure: true, ca: f.tls.ca, cookie, endpoint: '/api/session' })).status, 200);
 });
 

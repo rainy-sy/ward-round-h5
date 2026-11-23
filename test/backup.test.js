@@ -11,7 +11,7 @@ const { createData } = require('../backend/data');
 const { createMedia } = require('../backend/media');
 const { createBackups } = require('../backend/backup');
 
-const passwords = { admin: 'backup-admin-test-only', 'staff-medicine': 'backup-staff-test-only' };
+const passwords = { admin: 'backup-admin-test-only', 'teacher1': 'backup-staff-test-only' };
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a4XkAAAAASUVORK5CYII=', 'base64');
 
 function fixture(t) {
@@ -23,7 +23,7 @@ function fixture(t) {
   });
   const media = createMedia(data.db, { directory: path.join(directory, 'attachments') });
   const adminSession = data.login('admin', passwords.admin);
-  const staffSession = data.login('staff-medicine', passwords['staff-medicine']);
+  const staffSession = data.login('teacher1', passwords['teacher1']);
   const admin = adminSession.user;
   const staff = staffSession.user;
   const authorize = actor => {
@@ -106,7 +106,7 @@ test('恢复包含密码、业务记录与历史附件，自动留当前快照�
   assert.equal(f.data.authenticate(f.adminSession.token), null);
   assert.equal(f.data.authenticate(f.staffSession.token), null);
   assert.equal(f.data.login(f.staff.id, 'changed-after-backup'), null);
-  assert.equal(f.data.login(f.staff.id, passwords['staff-medicine']).user.id, f.staff.id);
+  assert.equal(f.data.login(f.staff.id, passwords['teacher1']).user.id, f.staff.id);
   const restored = f.media.get(f.admin, f.attachment.id, f.data.read());
   assert.deepEqual(readFileSync(restored.path), png);
   assert.notEqual(restored.path, firstPath);

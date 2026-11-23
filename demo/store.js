@@ -202,10 +202,10 @@
       { id: 'pediatrics', name: '儿科' }
     ];
     const users = [
-      { id: 'staff-medicine', name: '李老师', deptId: 'medicine', role: 'staff' },
+      { id: 'teacher1', name: '李老师', deptId: 'medicine', role: 'staff' },
       { id: 'admin', name: '教务管理员', deptId: 'medicine', role: 'admin' },
-      { id: 'staff-surgery', name: '周老师', deptId: 'surgery', role: 'staff' },
-      { id: 'staff-pediatrics', name: '赵老师', deptId: 'pediatrics', role: 'staff' }
+      { id: 'teacher2', name: '周老师', deptId: 'surgery', role: 'staff' },
+      { id: 'teacher3', name: '赵老师', deptId: 'pediatrics', role: 'staff' }
     ];
     const teachers = [
       { id: 'teacher-medicine-1', name: '张老师', deptId: 'medicine' },

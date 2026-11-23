@@ -8,7 +8,7 @@ const { startServer } = require('../server');
 
 test('重启自动生成已到时提醒，重复检查幂等，完成任务后自动取消且停机释放定时器', async t => {
   const root = realpathSync(tmpdir()), directory = mkdtempSync(path.join(root, 'ward-auto-reminders-'));
-  const servers = [], passwords = { admin: 'auto-admin-2026', 'staff-medicine': 'auto-staff-2026' };
+  const servers = [], passwords = { admin: 'auto-admin-2026', 'teacher1': 'auto-staff-2026' };
   let currentTime = '2026-11-18T12:00:00+08:00';
   t.after(async () => {
     for (const server of servers) if (server.listening) await new Promise(resolve => server.close(resolve));
@@ -38,9 +38,9 @@ test('重启自动生成已到时提醒，重复检查幂等，完成任务后�
 
   currentTime = '2026-11-18T12:02:00+08:00';
   const second = await start(1000), admin = client(second), staff = client(second);
-  await admin.login('admin'); await staff.login('staff-medicine');
+  await admin.login('admin'); await staff.login('teacher1');
   const state = await (await admin.call('GET', '/api/state')).json();
-  const mine = state.notificationJobs.filter(job => job.userId === 'staff-medicine' && job.status === 'pending');
+  const mine = state.notificationJobs.filter(job => job.userId === 'teacher1' && job.status === 'pending');
   assert.equal(mine.length, 1, '无需点击管理页按钮，启动自动检查即生成到时条目');
   assert.equal(mine[0].channelStatus, 'unconfigured');
   assert.equal(state.reminderScheduler.lastCheckedAt, '2026-11-18T04:02:00.000Z');

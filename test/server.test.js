@@ -8,9 +8,9 @@ const { startServer, networkConfiguration } = require('../server');
 
 const passwords = {
   admin: 'server-test-admin',
-  'staff-medicine': 'server-test-medicine',
-  'staff-pediatrics': 'server-test-pediatrics',
-  'staff-surgery': 'server-test-surgery'
+  'teacher1': 'server-test-medicine',
+  'teacher3': 'server-test-pediatrics',
+  'teacher2': 'server-test-surgery'
 };
 const close = server => new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
 
@@ -101,14 +101,30 @@ test('局域网模式按持久化密码准入，初始化默认密码仍被拒�
   const restarted = await startServer({
     port: 0, dataDirectory: directory,
     host: '0.0.0.0', publicOrigin: 'http://ward.test',
-    passwords: { admin: 'local-admin-2026' }
+    passwords: { admin: '123456' }
   });
   await close(restarted);
   await assert.rejects(startServer({
     port: 0, dataDirectory: path.join(directory, 'fresh-defaults'),
     host: '0.0.0.0', publicOrigin: 'http://ward.test',
-    passwords: { admin: 'local-admin-2026' }
+    passwords: { admin: '123456' }
   }), /默认密码/);
+});
+
+test('演示放行开关允许外部入口显式使用统一口令', async t => {
+  const { directory } = await setup(t);
+  const allowed = await startServer({
+    port: 0, dataDirectory: path.join(directory, 'demo-allowed'),
+    host: '0.0.0.0', publicOrigin: 'http://ward.test',
+    allowDemoPassword: true
+  });
+  try {
+    const login = await client(allowed, { Host: 'ward.test' })
+      .request('POST', '/api/session', { username: 'admin', password: '123456' });
+    assert.equal(login.status, 200);
+  } finally {
+    await close(allowed);
+  }
 });
 
 test('新建具名账号、修订撤销及审计可通过接口验收', async t => {
@@ -125,15 +141,15 @@ test('新建具名账号、修订撤销及审计可通过接口验收', async t 
   assert.equal(user.id, 'li.pediatrics');
   assert.equal(user.password, undefined);
   await person.login(user.id, 'new-person-password');
-  await stranger.login('staff-surgery');
+  await stranger.login('teacher2');
   const reportResponse = await person.request('POST', '/api/records', {
-    type: 'non-teaching', date: '2026-11-18', teacherId: 'staff-pediatrics',
+    type: 'non-teaching', date: '2026-11-18', teacherId: 'teacher3',
     topic: '原始记录', requestId: 'record-edit-test'
   });
   assert.equal(reportResponse.status, 200);
   const record = await reportResponse.json();
   const changed = await person.request('PATCH', '/api/records/' + record.id, {
-    topic: '订正后的主题', teacherId: 'staff-pediatrics', reason: '订正主题'
+    topic: '订正后的主题', teacherId: 'teacher3', reason: '订正主题'
   });
   assert.equal(changed.status, 200);
   const revision = await changed.json();
@@ -159,8 +175,8 @@ test('范围快照、分页和深链使用同一权限范围', async t => {
   const staff = client(server);
   const other = client(server);
   await admin.login('admin');
-  await staff.login('staff-pediatrics');
-  await other.login('staff-surgery');
+  await staff.login('teacher3');
+  await other.login('teacher2');
   const rule = await admin.request('POST', '/api/rules', {
     type: 'teaching', deptId: 'pediatrics', weekday: 3, startDate: '2026-11-18'
   });
@@ -168,7 +184,7 @@ test('范围快照、分页和深链使用同一权限范围', async t => {
   const items = [];
   for (const [date, topic] of [['2026-11-17', '昨日记录'], ['2026-11-18', '今日记录']]) {
     const result = await staff.request('POST', '/api/records', {
-      type: 'non-teaching', date, teacherId: 'staff-pediatrics', topic, requestId: 'page-' + date
+      type: 'non-teaching', date, teacherId: 'teacher3', topic, requestId: 'page-' + date
     });
     assert.equal(result.status, 200);
     items.push(await result.json());
@@ -199,13 +215,13 @@ test('持续错误登录得到限流提示', async t => {
 test('手机专用入口仅接受允许的非默认账号', async t => {
   const { server } = await setup(t, {
     publicOrigin: 'https://ward.test',
-    passwords: { admin: 'local-admin-2026', 'staff-pediatrics': passwords['staff-pediatrics'] },
-    allowedUsers: ['staff-pediatrics']
+    passwords: { admin: '123456', 'teacher3': passwords['teacher3'] },
+    allowedUsers: ['teacher3']
   });
   const phone = client(server, { Host: 'ward.test', Origin: 'https://ward.test' });
-  const rejected = await phone.request('POST', '/api/session', { username: 'admin', password: 'local-admin-2026' });
+  const rejected = await phone.request('POST', '/api/session', { username: 'admin', password: '123456' });
   assert.equal(rejected.status, 401);
-  await phone.login('staff-pediatrics');
+  await phone.login('teacher3');
   const state = await (await phone.request('GET', '/api/state')).json();
   assert.ok(state.departments.every(department => department.id === 'pediatrics'));
   assert.equal((await phone.request('POST', '/api/activity-types', { name: '越权配置' })).status, 403);

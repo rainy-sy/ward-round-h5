@@ -10,9 +10,9 @@ const RoundStore = require('../demo/store');
 
 const passwords = {
   admin: 'test-admin-data-only',
-  'staff-medicine': 'test-medicine-data-only',
-  'staff-surgery': 'test-surgery-data-only',
-  'staff-pediatrics': 'test-pediatrics-data-only'
+  'teacher1': 'test-medicine-data-only',
+  'teacher2': 'test-surgery-data-only',
+  'teacher3': 'test-pediatrics-data-only'
 };
 
 function fixture(t) {
@@ -33,8 +33,8 @@ function fixture(t) {
   };
   const data = open();
   const adminSession = data.login('admin', passwords.admin);
-  const staffSession = data.login('staff-medicine', passwords['staff-medicine']);
-  const otherSession = data.login('staff-surgery', passwords['staff-surgery']);
+  const staffSession = data.login('teacher1', passwords['teacher1']);
+  const otherSession = data.login('teacher2', passwords['teacher2']);
   t.after(() => {
     clients.forEach((client) => client.close());
     const resolved = realpathSync(directory);
@@ -162,7 +162,7 @@ test('新库合并同一科室的种子教师别名，旧记录保留名称', (t
   assert.equal(f.data.read().teachers.filter(item => item.deptId === 'surgery' && item.name === '周老师').length, 1);
   const snapshot = f.data.read();
   snapshot.teachers.push({ id: 'teacher-surgery', name: '周老师', deptId: 'surgery' });
-  const old = f.data.submit(f.other, { type: 'non-teaching', date: '2026-11-17', topic: '旧记录', teacherId: 'staff-surgery' });
+  const old = f.data.submit(f.other, { type: 'non-teaching', date: '2026-11-17', topic: '旧记录', teacherId: 'teacher2' });
   delete old.teacherName;
   snapshot.records.push({ ...old, teacherId: 'teacher-surgery' });
   f.data.db.prepare('UPDATE app_state SET value = ? WHERE key = ?').run(JSON.stringify(snapshot), 'teaching-rounds-demo-v1');
@@ -175,7 +175,7 @@ test('新库合并同一科室的种子教师别名，旧记录保留名称', (t
 test('检查持久化默认口令不创建会话，停用账号不影响网络准入', (t) => {
   const { data, admin, staff } = fixture(t);
   assert.equal(data.hasDefaultCredentials(), false);
-  data.saveUser(admin, { ...staff, password: 'local-medicine-2026' });
+  data.saveUser(admin, { ...staff, password: '123456' });
   const before = data.db.prepare('SELECT count(*) AS count FROM app_sessions').get().count;
   assert.equal(data.hasDefaultCredentials(), true);
   assert.equal(data.hasDefaultCredentials(['admin']), false);

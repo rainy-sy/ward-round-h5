@@ -82,9 +82,9 @@ async function run() {
 
   const passwords = {
     admin: '123456',
-    'staff-medicine': '123456',
-    'staff-surgery': '123456',
-    'staff-pediatrics': '123456'
+    'teacher1': '123456',
+    'teacher2': '123456',
+    'teacher3': '123456'
   };
   // 固定"今天"，让月历、任务与统计画面稳定
   const today = '2026-11-18';
@@ -152,8 +152,8 @@ async function run() {
     await screenshot('02-教学查房月历-操作前');
 
     console.log('== 阶段二：添加数据（通过 API 造真实业务记录） ==');
-    // 以 staff-medicine(李老师/内科) 身份造带附件的上报记录
-    await login('staff-medicine');
+    // 以 teacher1(李老师/内科) 身份造带附件的上报记录
+    await login('teacher1');
     // 先拍一张上报表单（非空，展示字段结构）
     await route('report?type=non-teaching');
     await until(() => evaluate('!!document.querySelector("#ward-report-form")'), 'report form');
@@ -239,7 +239,7 @@ async function run() {
     await screenshot('10-备份恢复');
 
     // 权限对比：外科账号看不到内科数据
-    await login('staff-surgery');
+    await login('teacher2');
     await route('statistics?type=teaching');
     await until(() => evaluate('!!document.querySelector(".stats-overview")'), 'surgery stats');
     await screenshot('11-权限隔离-外科视角');
