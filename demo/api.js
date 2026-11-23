@@ -69,6 +69,7 @@
       saveDepartment: body => request('/departments', { method: 'POST', body }),
       saveTeacher: body => request('/teachers', { method: 'POST', body }),
       saveActivityPlan: body => request('/activity-plans', { method: 'POST', body }),
+      saveTemporaryTask: body => request('/temporary-tasks', { method: 'POST', body }),
       saveApplication: body => request('/applications', { method: 'POST', body }),
       saveReminder: body => request('/reminders', { method: 'POST', body }),
       runReminders: () => request('/reminders/run', { method: 'POST', body: {} }),

@@ -18,7 +18,8 @@
     grace: { label: '待补报', color: '#b45309' },
     done: { label: '按时完成', color: '#15803d' },
     late: { label: '补报完成', color: '#b45309' },
-    overdue: { label: '逾期未完成', color: '#b91c1c' }
+    overdue: { label: '逾期未完成', color: '#b91c1c' },
+    cancelled: { label: '已取消', color: '#64748b' }
   });
 
   function today(date = new Date()) {
@@ -91,6 +92,17 @@
     return typeof value === 'string' ? value.trim() : '';
   }
 
+  function memoFields(input, { previous, draftOnly = false } = {}) {
+    assert(input && typeof input === 'object' && !Array.isArray(input), '纪要格式不正确。');
+    const { transcript = previous?.transcript ?? '', text = previous?.text ?? '', status } = input;
+    assert(typeof transcript === 'string' && typeof text === 'string' && transcript.length <= 8000 && text.length <= 10000,
+      '纪要文字格式不正确或超过长度限制。');
+    assert(status === 'draft' || (!draftOnly && status === 'confirmed'), '请选择有效的纪要状态。');
+    assert(status !== 'confirmed' || text.trim(), '请填写纪要正文再确认。');
+    assert(transcript.trim() || text.trim(), '请填写原文或纪要正文。');
+    return { transcript: transcript.trim(), text: text.trim(), status };
+  }
+
   function nextId(state, prefix) {
     state.sequence += 1;
     return prefix + '-' + state.sequence;
@@ -105,11 +117,12 @@
     const normalEnd = task.type === 'bedside'
       ? dateStart(addDays(task.week, 7))
       : dateStart(addDays(task.date, 1));
-    const end = task.type === 'bedside' ? normalEnd : normalEnd + dayMilliseconds;
+    const end = task.type === 'teaching' ? normalEnd + dayMilliseconds : normalEnd;
     return { start, normalEnd, end };
   }
 
   function getTaskStatus(task, state, timestamp) {
+    if (task.cancelledAt) return 'cancelled';
     const record = state.records.find((item) => (
       (item.taskId === task.id || (
         task.type === 'bedside' && item.type === 'bedside' && item.deptId === task.deptId
@@ -376,6 +389,49 @@
       return rule;
     }
 
+    function saveTemporaryTask(input) {
+      assert(input && typeof input === 'object' && !Array.isArray(input), '临时任务格式不正确。');
+      const { id, cancel } = input;
+      assert(id === undefined || (typeof id === 'string' && id), '临时任务编号无效。');
+      assert(cancel === undefined || typeof cancel === 'boolean', '临时任务取消状态无效。');
+      assert(!cancel || id, '请选择要取消的临时任务。');
+      const state = read();
+      const existing = id && state.tasks.find(task => task.id === id && task.source === 'temporary');
+      assert(!id || existing, '找不到这项临时任务。', 404, 'TEMPORARY_TASK_NOT_FOUND');
+      if (cancel && existing.cancelledAt) return existing;
+      assert(!existing?.cancelledAt, '已取消的临时任务不能编辑。', 409, 'TASK_CANCELLED');
+      assert(!existing || !state.records.some(record => record.taskId === id && !record.voidedAt),
+        '已有有效上报的临时任务不能编辑或取消。', 409, 'TASK_ALREADY_REPORTED');
+
+      const now = timestamp();
+      if (cancel) {
+        existing.cancelledAt = new Date(now).toISOString();
+        write(state);
+        return existing;
+      }
+
+      const deptId = input.deptId === undefined ? existing?.deptId : input.deptId;
+      const activityTypeId = input.activityTypeId === undefined ? existing?.activityTypeId : input.activityTypeId;
+      const date = input.date === undefined ? existing?.date : input.date;
+      const title = asText(input.title === undefined ? existing?.title : input.title);
+      const note = input.note === undefined ? existing?.note ?? '' : input.note;
+      assert(state.departments.some(item => item.id === deptId && item.active !== false), '请选择启用的科室。');
+      assert(state.activityTypes.some(item => item.id === activityTypeId && item.active !== false), '请选择启用的活动类型。');
+      assert(validDate(date) && (date === existing?.date || date >= today(now)), '请选择有效的任务日期，日期不能早于今天。');
+      assert(title && title.length <= 80, '任务名称须为 80 字以内的文字。');
+      assert(typeof note === 'string' && note.trim().length <= 500, '任务说明须为 500 字以内的文字。');
+      const task = {
+        id: existing?.id || nextId(state, 'temporary-task'), type: 'other', source: 'temporary',
+        deptId, activityTypeId, date, startDate: date, endDate: date, title, note: note.trim(),
+        createdAt: existing?.createdAt ?? new Date(now).toISOString()
+      };
+      if (existing) state.tasks[state.tasks.indexOf(existing)] = task;
+      else state.tasks.push(task);
+      state.tasks.sort((left, right) => left.date.localeCompare(right.date) || left.id.localeCompare(right.id));
+      write(state);
+      return task;
+    }
+
     function recordTask(state, input, now, activityDate, options) {
       if (input.taskId) {
         const task = state.tasks.find((item) => item.id === input.taskId);
@@ -383,6 +439,12 @@
         const status = getTaskStatus(task, state, now);
         assert(status !== 'done' && status !== 'late', '这项任务已经上报。', 409, 'TASK_ALREADY_REPORTED');
         assert(status !== 'waiting', '该任务尚未开始。', 409, 'TASK_NOT_STARTED');
+        assert(status !== 'cancelled', '该任务已取消，无法上报。', 409, 'TASK_CANCELLED');
+        if (task.source === 'temporary') {
+          assert(activityDate === task.date, '活动日期须与临时任务日期一致。');
+          assert(input.activityTypeId === task.activityTypeId, '活动类型须与临时任务一致。');
+          return task;
+        }
         const authorizedLate = task.type === 'teaching' && options.allowLate === true
           && typeof options.lateExpiresAt === 'string' && now < Date.parse(options.lateExpiresAt);
         assert(status !== 'overdue' || authorizedLate, '上报期限已结束。', 409, 'TASK_EXPIRED');
@@ -446,6 +508,7 @@
         assert(participants, '请填写参与人员。');
       }
       const attachments = validateAttachments(input.attachments);
+      const submittedAt = new Date(now).toISOString();
       const completion = task && now >= taskTime(task).normalEnd ? 'late' : 'done';
       const record = {
         id: nextId(state, 'record'),
@@ -462,8 +525,10 @@
         participants,
         notes: asText(input.notes),
         attachments,
-        memo: null,
-        submittedAt: new Date(now).toISOString(),
+        memo: input.memo === undefined ? null : {
+          ...memoFields(input.memo, { draftOnly: true }), updatedBy: actor.id, updatedAt: submittedAt
+        },
+        submittedAt,
         completion
       };
       if (requestId) record.requestId = requestId;
@@ -505,7 +570,7 @@
       return getTaskStatus(task, state, now);
     }
 
-    return { read, ensureTasks, saveRule, disableRule, submit, updateMemo, saveActivityType, status };
+    return { read, ensureTasks, saveRule, disableRule, saveTemporaryTask, submit, updateMemo, saveActivityType, status };
   }
 
   const api = {
@@ -520,7 +585,8 @@
     recordTeacherOptions,
     recordTeacherCount,
     activityPlanProgress,
-    validateAttachments
+    validateAttachments,
+    memoFields
   };
   root.RoundStore = api;
   if (typeof module === 'object' && module.exports) module.exports = api;

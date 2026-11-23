@@ -369,6 +369,49 @@ test('其他活动计划仅计入完整覆盖的启用正目标，零目标活�
   assert.equal(teacher['活动计划次数'], '');
 });
 
+test('Excel 其他活动分列临时任务与目标，按任务日期和活动类型筛选', () => {
+  const state = fixture();
+  state.asOf = '2026-11-23T18:00:00+08:00';
+  state.activityTypes.push({ id: 'case', name: '病例讨论' });
+  const task = (id, date, overrides = {}) => ({
+    id, type: 'other', source: 'temporary', deptId: 'medicine', activityTypeId: 'lecture', date, ...overrides,
+  });
+  state.tasks = [
+    task('done', '2026-11-20'), task('late', '2026-11-21'), task('missed', '2026-11-22'),
+    task('due', '2026-11-23'), task('waiting', '2026-11-24'),
+    task('cancelled', '2026-11-23', { cancelledAt: state.asOf }),
+    task('inactive', '2026-11-23', { active: false }),
+    task('outside', '2026-12-01'), task('other-type', '2026-11-23', { activityTypeId: 'case' }),
+    task('other-department', '2026-11-23', { deptId: 'surgery' }),
+    task('non-temporary', '2026-11-23', { source: undefined }),
+  ];
+  const base = { ...state.records[0], type: 'other', activityTypeId: 'lecture' };
+  state.records = [
+    { ...base, id: 'completed', taskId: 'done', date: '2026-11-20', submittedAt: '2026-11-20T10:00:00+08:00' },
+    { ...base, id: 'reported-late', taskId: 'late', date: '2026-11-21', submittedAt: '2026-11-23T10:00:00+08:00', completion: 'late' },
+    { ...base, id: 'retracted', taskId: 'missed', date: '2026-11-22', submittedAt: '2026-11-22T11:00:00+08:00', voidedAt: state.asOf },
+    { ...base, id: 'direct', taskId: null, date: '2026-11-22', submittedAt: '2026-11-22T12:00:00+08:00' },
+  ];
+  state.activityPlans = [{ deptId: 'medicine', activityTypeId: 'lecture', from: '2026-11-01', to: '2026-11-30', target: 4 }];
+  const options = { state, type: 'other', from: '2026-11-01', to: '2026-11-30', deptId: 'medicine', activityTypeId: 'lecture' };
+  const row = summary(options)[0];
+  const temporaryHeaders = ['临时任务总数', '临时任务完成数（含补报）', '临时任务待完成数', '临时任务逾期未完成数', '临时任务补报完成数'];
+  const temporary = row => temporaryHeaders.map(header => row[header]);
+  assert.deepEqual(temporary(row), [5, 2, 2, 1, 1]);
+  assert.equal(row['应做任务数'], '');
+  assert.equal(row['有效记录次数'], 3);
+  assert.equal(row['活动计划次数'], 4);
+  assert.equal(row['计划内完成次数'], 3);
+  const partial = summary({ ...options, from: '2026-11-21', to: '2026-11-23' })[0];
+  assert.deepEqual(temporary(partial), [3, 1, 1, 1, 1]);
+  assert.equal(partial['活动计划次数'], '');
+  assert.deepEqual(temporary(summary({ ...options, teacherId: 'teacher-a' })[0]), ['', '', '', '', '']);
+  assert.deepEqual(temporary(summary({ ...options, deptId: 'surgery' })[0]), [1, 0, 1, 0, 0]);
+  const all = summary({ ...options, type: 'all', activityTypeId: undefined });
+  assert.deepEqual(temporary(all.find(row => row['教学活动'] === '其他教学活动')), [6, 2, 3, 1, 1]);
+  assert.deepEqual(temporary(all.find(row => row['教学活动'] === '教学查房')), ['', '', '', '', '']);
+});
+
 test('非教学日和其他活动导出按筛选范围统计去重教师及科室占比', () => {
   const state = fixture();
   const base = state.records[0];

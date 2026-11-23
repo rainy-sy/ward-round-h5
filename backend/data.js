@@ -462,6 +462,19 @@ function createData({ databasePath, passwords, clock = () => new Date(), lateGra
       });
     }
 
+    function saveTemporaryTask(actor, input) {
+      return adminWrite(actor, () => {
+        const fields = recordObject(input);
+        const before = fields.id && store.read().tasks.find(task => task.id === fields.id && task.source === 'temporary');
+        const task = store.saveTemporaryTask(fields);
+        if (!(fields.cancel && before?.cancelledAt)) {
+          const action = fields.cancel ? 'cancel' : before ? 'update' : 'create';
+          auditEntry(userFor(actor), 'temporary-task.' + action, 'temporary-task', task.id, before || undefined, task);
+        }
+        return task;
+      });
+    }
+
     const catalog = createCatalog({ read: store.read, write: writeSnapshot, adminWrite, userFor, auditEntry,
       revokeSessions: id => deleteUserSessions.run(id) });
 
@@ -604,8 +617,11 @@ function createData({ databasePath, passwords, clock = () => new Date(), lateGra
           if (scheduled) fail(409, '当天已有本科室教学查房排班，不能将无排班记录改到此日期。');
         }
         const task = record.taskId ? snapshot.tasks.find((item) => item.id === record.taskId) : null;
-        if (record.taskId && !task) fail(409, '原排班任务不可用，请联系教务管理员。');
+        if (record.taskId && !task) fail(409, '原上报任务不可用，请联系教务管理员。');
         if (task?.type === 'teaching' && next.date !== task.date) fail(400, '教学查房发生日期须与原计划日期一致。');
+        if (task?.source === 'temporary' && (next.date !== task.date || next.activityTypeId !== task.activityTypeId)) {
+          fail(400, '活动日期和活动类型须与原临时任务一致。');
+        }
         if (record.type === 'bedside' && RoundStore.weekStart(next.date) !== record.week) {
           fail(400, '带教日期须在原记录所属周内。');
         }
@@ -711,20 +727,21 @@ function createData({ databasePath, passwords, clock = () => new Date(), lateGra
           if (!task) fail(404, '找不到这条上报任务。');
           if (task.deptId !== user.deptId) fail(403, '当前科室不能上报这项任务。');
         }
-        if (!snapshot.departments.some(item => item.id === user.deptId && item.active !== false)) fail(403, '当前科室已停用。');
-        if (!snapshot.teachers.some(item => item.id === teacherId && item.deptId === user.deptId && item.active !== false)) fail(400, '请选择启用的带教教师。');
-        if (type === 'other' && !snapshot.activityTypes.some(item => item.id === activityTypeId && item.active !== false)) fail(400, '请选择启用的活动类型。');
         if (requestId !== undefined && (typeof requestId !== 'string' || requestId.length > 128)) {
           fail(400, '上报请求编号格式不正确。');
         }
         const inputRecord = {
-          type, taskId, date, teacherId, topic, activityTypeId, participants, notes, requestId,
+          type, taskId, date, teacherId, topic, activityTypeId, participants, notes, requestId, memo: fields.memo,
           unscheduled: unscheduled === true,
           userId: user.id, deptId: user.deptId, attachments: []
         };
         const previous = requestId?.trim()
           && snapshot.records.some((item) => item.requestId === requestId.trim() && item.userId === user.id);
         if (previous) return applyStore(() => store.submit(inputRecord));
+
+        if (!snapshot.departments.some(item => item.id === user.deptId && item.active !== false)) fail(403, '当前科室已停用。');
+        if (!snapshot.teachers.some(item => item.id === teacherId && item.deptId === user.deptId && item.active !== false)) fail(400, '请选择启用的带教教师。');
+        if (type === 'other' && !snapshot.activityTypes.some(item => item.id === activityTypeId && item.active !== false)) fail(400, '请选择启用的活动类型。');
 
         inputRecord.attachments = canonicalAttachments(fields.attachments ?? [], user, resolveAttachments, { state: snapshot });
         const grant = taskId ? grantRows().find((item) => (
@@ -743,6 +760,11 @@ function createData({ databasePath, passwords, clock = () => new Date(), lateGra
         }
         auditEntry(user, 'record.submit', 'record', saved.id, undefined, recordSummary(saved),
           grant ? grant.reason : '');
+        if (saved.memo) {
+          const { status, transcript, text } = saved.memo;
+          auditEntry(user, 'memo.save', 'record', saved.id, { status: null },
+            { status, transcriptLength: transcript.length, textLength: text.length });
+        }
         return saved;
       });
     }
@@ -755,23 +777,17 @@ function createData({ databasePath, passwords, clock = () => new Date(), lateGra
         if (!record) fail(404, '找不到这条上报记录。');
         if (user.role !== 'admin' && record.deptId !== user.deptId) fail(403, '当前科室不能修改这条纪要。');
         requireApplication(user, record.type);
-        const { transcript = record.memo?.transcript ?? '', text = record.memo?.text ?? '', status } = recordObject(input);
-        if (typeof transcript !== 'string' || typeof text !== 'string' || transcript.length > 8000 || text.length > 10000) {
-          fail(400, '纪要文字格式不正确或超过长度限制。');
-        }
-        if (!['draft', 'confirmed'].includes(status)) fail(400, '请选择有效的纪要状态。');
-        if (status === 'confirmed' && !text.trim()) fail(400, '请填写纪要正文再确认。');
-        if (!text.trim() && !transcript.trim()) fail(400, '请填写原文或纪要正文。');
+        const { transcript, text, status } = RoundStore.memoFields(recordObject(input), { previous: record.memo });
         if (record.voidedAt) fail(409, '已撤销的记录不能修改纪要。');
         const saved = applyStore(() => store.updateMemo(id, {
-          transcript: transcript.trim(),
-          text: text.trim(),
+          transcript,
+          text,
           status,
           updatedBy: user.id,
           updatedAt: new Date(time()).toISOString()
         }));
         auditEntry(user, status === 'confirmed' ? 'memo.confirm' : 'memo.save', 'record', id,
-          { status: record.memo?.status || null }, { status, transcriptLength: transcript.trim().length, textLength: text.trim().length });
+          { status: record.memo?.status || null }, { status, transcriptLength: transcript.length, textLength: text.length });
         return saved;
       });
     }
@@ -798,7 +814,7 @@ function createData({ databasePath, passwords, clock = () => new Date(), lateGra
     }
 
     return {
-      db, read: store.read, login, authenticate, logout, hasDefaultCredentials, state, saveRule, disableRule,
+      db, read: store.read, login, authenticate, logout, hasDefaultCredentials, state, saveRule, disableRule, saveTemporaryTask,
       ...catalog, saveReminder: reminders.saveReminder, runReminders: reminders.run,
       saveRules, saveUser, submit, updateRecord, voidRecord, authorizeLate, updateMemo, audit, close,
       authorizeAdmin, authorizeUpload, auditBackup: (actor, action, id) => auditEntry(actor, action, 'backup', id)

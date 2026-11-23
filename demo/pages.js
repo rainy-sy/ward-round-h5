@@ -122,6 +122,7 @@
     const detail = [
       nameOf(state.departments, record.deptId),
       app.escape(RoundStore.recordTeacherName(state, record) || '教师未填'),
+      record.userId ? `上报人 ${nameOf(state.users, record.userId, '未知')}` : '',
       showDate ? app.escape(app.fmtDate(record.date)) : ''
     ].filter(Boolean).join(' · ');
     return `<button type="button" class="record-link" data-action="record" data-value="${app.escape(record.id)}">
@@ -132,30 +133,47 @@
     </button>`;
   }
 
-  function taskRecords(task, state) {
-    return state.records.filter(record => !record.voidedAt && (record.taskId === task.id ||
+  function taskRecords(task, records) {
+    return records.filter(record => !record.voidedAt && (record.taskId === task.id ||
       (task.type === 'bedside' && record.type === task.type && record.deptId === task.deptId &&
         record.date >= task.week && record.date <= addDays(task.week, 6))));
   }
 
-  function taskRow(task, state, showDate = false, teacherId = '', includeRecords = true) {
+  function canReportTask(task, state) {
+    const app = currentApp;
+    const status = taskStatus(task, state);
+    const actor = app.actor();
+    return actor?.role === 'staff' && allowedDepartment(actor, task.deptId) && (
+      ['due', 'grace'].includes(status)
+      || (status === 'overdue' && (task.type === 'other' || (task.type === 'teaching' && lateGrant(task, state))))
+      || (task.type === 'bedside' && status === 'done' && task.week === weekStart(app.today()))
+    );
+  }
+
+  function taskRow(task, state, showDate = false, records = taskRecords(task, state.records)) {
     const app = currentApp;
     const actor = app.actor();
     const status = taskStatus(task, state);
-    const records = includeRecords ? taskRecords(task, state).filter(record => mayRead(actor, record) && (!teacherId || record.teacherId === teacherId)) : [];
     const grant = task.type === 'teaching' && status === 'overdue' ? lateGrant(task, state) : undefined;
-    const canReport = actor?.role === 'staff' && allowedDepartment(actor, task.deptId) &&
-      (['due', 'grace'].includes(status) || grant || (task.type === 'bedside' && status === 'done' && task.week === weekStart(app.today())));
+    const visibleRecords = records.filter(record => mayRead(actor, record));
+    const otherDays = task.type === 'bedside' ? visibleRecords.filter(record => record.date !== task.date) : [];
+    const sameDay = otherDays.length ? visibleRecords.filter(record => record.date === task.date) : visibleRecords;
+    const activity = task.type === 'other' ? nameOf(state.activityTypes, task.activityTypeId, '其他教学活动') : '';
+    const department = nameOf(state.departments, task.deptId);
+    const subtitle = [task.title ? department : '', activity || (showDate ? app.escape(app.label(task.type)) : '计划日期'),
+      app.escape(app.fmtDate(task.date))].filter(Boolean).join(' · ');
     return `<article class="task-list-row">
-      <div class="task-row-main"><div class="task-heading"><strong>${nameOf(state.departments, task.deptId)}</strong>
+      <div class="task-row-main"><div class="task-heading"><strong>${task.title ? app.escape(task.title) : department}</strong>
       ${taskPill(status)}</div>
-      <span class="muted">${showDate ? `${app.escape(app.label(task.type))} · ` : '计划日期 · '}${app.escape(app.fmtDate(task.date))}</span></div>
-      ${canReport ? button(status === 'done' ? '新增带教记录' : '去上报', 'task-report', app.escape(task.id), 'primary') : ''}
+      <span class="muted">${subtitle}</span></div>
+      ${canReportTask(task, state) ? button(status === 'done' ? '新增带教记录' : (status === 'overdue' ? '补报' : '去上报'), 'task-report', app.escape(task.id), 'primary') : ''}
+      ${task.note ? `<p class="task-note muted">${app.escape(task.note)}</p>` : ''}
       ${grant ? `<p class="task-grant">已授权补报，有效至 ${app.escape(when(grant.expiresAt))}。原因 ${app.escape(grant.reason)}</p>` : ''}
       ${task.type === 'teaching' && status === 'overdue' && actor?.role === 'admin' && app.remote && !grant ? `<form data-form="late" data-task-id="${app.escape(task.id)}" class="inline-reason-form">
         <label class="field"><span>补报授权原因</span><input name="reason" maxlength="500" required placeholder="填写原因，授权后48小时内可补报"></label>
         <button type="submit" class="btn secondary">授权补报</button></form>` : ''}
-      ${records.length ? `<div class="task-record-links">${records.map(record => recordRow(record, state, showDate)).join('')}</div>` : ''}
+      ${visibleRecords.length ? `<div class="task-record-links">${sameDay.map(record => recordRow(record, state, showDate)).join('')}
+        ${otherDays.length ? `<p class="muted">本周其他日期的完成记录</p>${otherDays.map(record => recordRow(record, state)).join('')}` : ''}</div>` : ''}
     </article>`;
   }
 
@@ -166,15 +184,21 @@
     app.store.ensureTasks(yesterday < weekStart(today) ? yesterday : weekStart(today), addDays(today, 7));
     state = app.state();
     const actor = app.actor();
-    const scoped = state.tasks.filter(task => (actor?.role === 'admin' || allowedDepartment(actor, task.deptId)) &&
-      ((task.date >= addDays(today, -1) && task.date <= addDays(today, 7)) ||
+    const scoped = state.tasks.filter(task => task.active !== false && !task.cancelledAt &&
+      (actor?.role === 'admin' || allowedDepartment(actor, task.deptId)) &&
+      (task.source === 'temporary' || (task.date >= addDays(today, -1) && task.date <= addDays(today, 7)) ||
         (task.type === 'bedside' && task.week === weekStart(today)) || lateGrant(task, state)));
-    const notices = scoped.filter(task => ['due', 'grace', 'waiting'].includes(taskStatus(task, state)) ||
-      (taskStatus(task, state) === 'overdue' && lateGrant(task, state)))
-      .sort((first, second) => first.date.localeCompare(second.date));
+    const pending = scoped.filter(task => ['due', 'grace'].includes(taskStatus(task, state)) ||
+      (taskStatus(task, state) === 'overdue' && (task.type === 'other' || lateGrant(task, state))));
+    const upcoming = scoped.filter(task => taskStatus(task, state) === 'waiting');
+    const byDate = (first, second) => first.date.localeCompare(second.date);
+    const notices = [...pending.sort(byDate), ...upcoming.sort(byDate)];
+    const noticeRow = task => `<button type="button" class="record-link" data-action="open-task" data-value="${app.escape(task.id)}">
+      <span class="record-link-body"><strong>${task.title ? app.escape(task.title) : `${nameOf(state.departments, task.deptId)} · ${app.escape(app.label(task.type))}`}</strong>
+      <span class="record-link-detail">${task.title ? `${nameOf(state.departments, task.deptId)} · 临时任务 · ` : ''}${app.escape(app.fmtDate(task.date))}</span></span>
+      ${taskPill(taskStatus(task, state))}${icon('right', 16)}
+    </button>`;
     const scope = actor?.role === 'admin' ? '全院数据与排班管理' : `${nameOf(state.departments, actor?.deptId)}上报与记录`;
-    const active = scoped.filter(task => ['due', 'grace'].includes(taskStatus(task, state)) ||
-      (taskStatus(task, state) === 'overdue' && lateGrant(task, state))).length;
     return `<div class="home-layout">
       <section class="workbench-hero">
         <h1>教学查房工作台</h1>
@@ -193,13 +217,10 @@
           </button>`).join('')}</div>
       </section>
       <section class="card notice-card">
-        <div class="card-head"><h2>${icon('bell', 20)} ${app.remote ? '任务提醒' : '任务提醒预览'}</h2><span class="pill blue">待上报 ${active} 项</span></div>
-        ${notices.length ? `<div class="notice-list">${notices.slice(0, 5).map(task => `
-          <button type="button" class="record-link" data-action="open-task" data-value="${app.escape(task.id)}">
-            <span class="record-link-body"><strong>${nameOf(state.departments, task.deptId)} · ${app.escape(app.label(task.type))}</strong>
-            <span class="record-link-detail">${app.escape(app.fmtDate(task.date))}</span></span>
-            ${taskPill(taskStatus(task, state))}${icon('right', 16)}
-          </button>`).join('')}</div>` : empty('未来一周暂无待处理任务。')}
+        <div class="card-head"><h2>${icon('bell', 20)} ${app.remote ? '任务提醒' : '任务提醒预览'}</h2><span class="pill blue">待上报 ${pending.length} 项</span></div>
+        ${notices.length ? `<div class="notice-list">${notices.slice(0, 5).map(noticeRow).join('')}</div>` : empty('暂无待处理任务。')}
+        ${notices.length > 5 ? `<details class="calendar-range"><summary>查看剩余 ${notices.length - 5} 项任务</summary>
+          <div class="notice-list">${notices.slice(5).map(noticeRow).join('')}</div></details>` : ''}
       </section>
     </div>`;
   }
@@ -334,18 +355,15 @@
     const selectedStatus = ['completed', 'unfinished'].includes(params.status) ? params.status : 'all';
     const visibleTasks = tasks.filter(task => selectedStatus === 'all'
       || isComplete(taskStatus(task, state)) === (selectedStatus === 'completed'));
-    const sameDay = records.filter(record => record.date === date);
-    const sameWeek = view === 'bedside' && selectedStatus !== 'unfinished'
-      ? records.filter(record => record.date !== date && visibleTasks.some(task =>
-        task.deptId === record.deptId && task.week === (record.week || weekStart(record.date))))
-      : [];
+    const taskRows = visibleTasks.map(task => ({ task, records: taskRecords(task, records) }));
+    const attached = new Set(taskRows.flatMap(row => row.records.map(record => record.id)));
+    const sameDay = records.filter(record => record.date === date && !attached.has(record.id));
     const tabs = Object.entries({ all: '全部', completed: '已完成', unfinished: '未完成' }).map(([key, title]) =>
       `<button type="button" data-action="day-status" data-value="${key}" aria-pressed="${key === selectedStatus}">${title}</button>`).join('');
     return `<div class="calendar-page">${dayHeading(view, date, view === 'bedside' && params.calendar === 'week')}
       <div class="day-status" role="group" aria-label="按任务状态筛选">${tabs}</div>
-      ${visibleTasks.length ? `<section class="card"><h2>计划任务</h2><div class="task-list">${visibleTasks.map(task => taskRow(task, state, false, '', false)).join('')}</div></section>` : ''}
-      ${sameWeek.length ? `<section class="card">${recordsSection('本周其他日期的完成记录', state, sameWeek)}</section>` : ''}
-      ${selectedStatus !== 'unfinished' ? `<section class="card">${recordsSection('当天记录', state, sameDay, false)}</section>` : ''}
+      ${taskRows.length ? `<section class="card"><div class="task-list">${taskRows.map(row => taskRow(row.task, state, false, row.records)).join('')}</div></section>` : ''}
+      ${selectedStatus !== 'unfinished' && (sameDay.length || !taskRows.length) ? `<section class="card">${recordsSection('当天记录', state, sameDay, false)}</section>` : ''}
       ${selectedStatus === 'unfinished' && !visibleTasks.length ? empty('当天没有未完成的计划任务。') : ''}
       ${selectedStatus !== 'completed' ? unscheduled : ''}</div>`;
   }
@@ -404,10 +422,14 @@
       <section class="card history-card">${recordsSection(weekly ? '所选周带教记录' : '本月查房记录', state, scopedRecords)}</section></div>`;
   }
 
-  function historyRange(params, date) {
-    const from = dateValue(params.from, monthStart(date));
-    const to = dateValue(params.to, monthEnd(date));
+  function historyRange(params, date, todayOnly) {
+    const from = dateValue(params.from, todayOnly ? date : monthStart(date));
+    const to = dateValue(params.to, todayOnly ? date : monthEnd(date));
     return { from, to: to < from ? from : to };
+  }
+
+  function defaultsToToday(view, params, date, today) {
+    return view === 'non-teaching' && date === today && !params.from && !params.to;
   }
 
   function history(view, params, state) {
@@ -419,16 +441,26 @@
     const department = state.departments.find(item => item.id === params.deptId)?.id;
     const activityType = isOther ? state.activityTypes.find(item => item.id === params.activityTypeId)?.id : undefined;
     const records = calendarRecords(state, view, department, undefined, activityType);
+    const tasks = isOther ? state.tasks.filter(task => task.type === view && task.source === 'temporary' && !task.cancelledAt
+      && (!department || task.deptId === department) && (!activityType || task.activityTypeId === activityType)) : [];
     const newLabel = isOther ? '新建教学活动记录' : '新建查房记录';
     const canReport = actor?.role === 'staff' && (actor.deptId || actor.deptIds?.length);
     if (params.day === '1') {
+      const selectedTasks = tasks.filter(task => task.date === selected);
+      const taskIds = new Set(selectedTasks.map(task => task.id));
+      const standalone = records.filter(record => record.date === selected && !taskIds.has(record.taskId));
       return `<div class="calendar-page">${dayHeading(view, selected)}
+        ${selectedTasks.length ? `<section class="card"><div class="task-list">${selectedTasks.map(task => taskRow(task, state)).join('')}</div></section>` : ''}
         ${canReport && selected <= today ? `<div class="calendar-primary">${button(icon('plus', 16) + newLabel, 'day-report', selected, 'primary')}</div>` : ''}
-        <section class="card history-card">${recordsSection('当天记录', state, records.filter(record => record.date === selected), false)}</section></div>`;
+        ${standalone.length || !selectedTasks.length ? `<section class="card history-card">${recordsSection('当天记录', state, standalone, false)}</section>` : ''}</div>`;
     }
-    const { from, to } = historyRange(params, selected);
-    const monthly = records.filter(record => record.date >= monthStart(selected) && record.date <= monthEnd(selected));
-    const isTodayMonth = monthStart(today) === monthStart(selected);
+    const todayOnly = defaultsToToday(view, params, selected, today);
+    const { from, to } = historyRange(params, selected, todayOnly);
+    const start = monthStart(selected), end = monthEnd(selected);
+    const monthly = records.filter(record => record.date >= start && record.date <= end);
+    const isTodayMonth = monthStart(today) === start;
+    const pendingTasks = tasks.filter(task => task.date >= start && task.date <= end && !isComplete(taskStatus(task, state)))
+      .sort((first, second) => first.date.localeCompare(second.date));
     return `<div class="calendar-page">${calendarHead(app.escape(app.label(view)), button('‹ 工作台', 'navigate', 'home', 'quiet'),
       button('数据统计', 'stats', view, 'quiet'))}
       ${calendarFilters(state, department, { showTypes: isOther, activityType, date: selected })}
@@ -438,9 +470,11 @@
         ${kpi('参与科室', new Set(monthly.map(record => record.deptId)).size, 'slate')}
       </div>
       ${canReport ? `<div class="calendar-primary">${button(icon('plus', 16) + newLabel, 'new-report', view, 'primary')}</div>` : ''}
-      <section class="card calendar-card">${calendar(selected, today, state, monthly)}</section>
+      <section class="card calendar-card">${calendar(selected, today, state, monthly, tasks)}</section>
+      ${pendingTasks.length ? `<section class="card"><div class="card-head"><h2>本月临时待办</h2></div><div class="task-list">
+        ${pendingTasks.map(task => taskRow(task, state, true)).join('')}</div></section>` : ''}
       <section class="card history-card">
-        <div class="card-head"><h2>上报记录</h2></div>
+        <div class="card-head"><h2>${todayOnly ? '今日提交记录' : '上报记录'}</h2></div>
         <details class="calendar-range"${params.from || params.to ? ' open' : ''}><summary>按日期范围查询</summary>
           <form data-form="history-range" class="calendar-range-form">
             <div class="field-grid">
@@ -486,6 +520,7 @@
     if (!app.remote) return '';
     const labels = {
       'rule.create': '新增排班', 'rule.update': '修改排班', 'rule.disable': '停用排班',
+      'temporary-task.create': '发布临时任务', 'temporary-task.update': '修改临时任务', 'temporary-task.cancel': '撤销临时任务',
       'activity-type.create': '新增活动类型', 'user.create': '新增用户', 'user.update': '修改用户',
       'record.submit': '提交记录', 'record.update': '更正记录', 'record.void': '撤销记录',
       'record.authorize-late': '授权补报', 'memo.save': '保存纪要', 'memo.confirm': '确认纪要'
@@ -558,49 +593,116 @@
   }
 
   const settingsTabs = [
-    ['departments', '科室'], ['teachers', '教师'], ['activity', '活动类型'], ['schedule', '周期配置']
+    ['departments', '科室'], ['teachers', '教师'], ['activity', '活动类型'], ['schedule', '计划与排班']
   ];
+  const planTabs = [['schedule', '周期排班'], ['temporary', '临时任务'], ['goals', '活动目标']];
+  const taskTypes = [
+    { id: 'teaching', repeat: 'biweekly', frequency: '每两周' },
+    { id: 'bedside', repeat: 'weekly', frequency: '每周' },
+    { id: 'other', repeat: 'once', frequency: '不重复' }
+  ];
+  const scheduleDays = [1, 2, 3, 4, 5, 6, 0];
   const catalogSections = new Map([['teachers', 'teachers'], ['activityTypes', 'activity'],
-    ['activityPlans', 'activity'], ['applications', 'system']]);
+    ['activityPlans', 'goals'], ['applications', 'system']]);
 
   function settingsSection(params) {
     if (params.edit || params.ruleType) return 'schedule';
     if (params.userEdit) return 'system';
-    if (params.section === 'system' || settingsTabs.some(([key]) => key === params.section)) return params.section;
+    if (params.adminSection === 'activityPlans') return 'goals';
+    if (params.section === 'system' || settingsTabs.some(([key]) => key === params.section)
+      || planTabs.some(([key]) => key === params.section)) return params.section;
     return catalogSections.get(params.adminSection) || 'departments';
+  }
+
+  function weekdayFields(selected, multi, name, taskType = '') {
+    return `<fieldset class="settings-weekdays"${taskType ? ` data-task-weekdays="${taskType}"` : ''}>
+      <legend>固定执行日${multi ? '（可多选）' : ''}</legend>
+      <div class="settings-weekday-grid">${scheduleDays.map(day => `<label>
+        <input type="${multi ? 'checkbox' : 'radio'}" name="${name}" value="${day}"${selected === day ? ' checked' : ''}${multi ? '' : ' required'}>
+        <span>周${weekdays[day]}</span></label>`).join('')}</div></fieldset>`;
+  }
+
+  function startDateField(value) {
+    return `<label class="field"><span>生效日期</span><input name="startDate" type="date" value="${currentApp.escape(value)}" required></label>`;
+  }
+
+  function taskCreateSettings(state, params, section) {
+    const app = currentApp;
+    const today = app.today();
+    const requested = params.taskType || params.ruleType || (section === 'temporary' ? 'other' : 'teaching');
+    const initial = taskTypes.find(item => item.id === requested) || taskTypes[0];
+    const day = params.weekday !== undefined && scheduleDays.includes(Number(params.weekday))
+      ? Number(params.weekday) : new Date(today + 'T12:00:00Z').getUTCDay();
+    const departments = state.departments.filter(item => item.active !== false);
+    const activities = state.activityTypes.filter(item => item.active !== false);
+    const periodName = app.remote ? 'weekdays' : 'weekday';
+    return `<section class="card task-create-card">
+      <h2>新建教学任务</h2>
+      <form class="task-create-form settings-period-form stack" data-form="teaching-task">
+        <div class="field-grid">
+          <label class="field"><span>教学业务</span><select name="type" required>${optionList(taskTypes.map(item => ({ id: item.id, name: app.label(item.id) })), initial.id)}</select></label>
+          <label class="field"><span>重复方式</span><select name="repeat" aria-describedby="task-repeat-hint" required>${optionList(taskTypes.map(item => ({ id: item.repeat, name: item.frequency })), initial.repeat)}</select></label>
+        </div>
+        <p id="task-repeat-hint" class="muted">每种教学业务有对应的重复方式。切换其中一项，另一项会同步。</p>
+        <fieldset class="task-create-fields" data-task-fields="period">
+          ${app.remote ? `<fieldset class="settings-departments"><legend>负责科室（可多选）</legend><div>${departments.map(item => `<label class="check-field">
+            <input type="checkbox" name="deptIds" value="${app.escape(item.id)}">${app.escape(item.name)}</label>`).join('') || empty('无可排班科室。')}</div></fieldset>`
+    : `<label class="field"><span>负责科室</span><select name="deptId" required>${optionList(departments, '', '请选择科室')}</select></label>`}
+          ${startDateField(today)}
+          ${weekdayFields(day, app.remote, periodName, 'teaching')}
+          ${weekdayFields(day, false, periodName, 'bedside')}
+          <div class="schedule-preview" data-schedule-preview aria-live="polite"></div>
+        </fieldset>
+        <fieldset class="task-create-fields" data-task-fields="once">
+          <div class="field-grid task-create-once">
+            <label class="field"><span>负责科室</span><select name="deptId" required>${optionList(departments, '', '请选择科室')}</select></label>
+            <label class="field"><span>活动类型</span><select name="activityTypeId" required>${optionList(activities, '', '请选择活动类型')}</select></label>
+            <label class="field"><span>执行日期</span><input type="date" name="date" value="${today}" min="${today}" required></label>
+            <label class="field task-create-wide"><span>任务主题</span><input name="title" maxlength="80" required></label>
+            <label class="field task-create-wide"><span>任务说明（选填）</span><textarea name="note" rows="2" maxlength="500"></textarea></label>
+          </div>
+        </fieldset>
+        <p class="flow-error" role="alert" data-task-create-error hidden></p>
+        <div class="form-actions"><button type="submit" class="btn primary">保存任务</button>
+          ${button('取消', 'settings-tab', section, 'quiet')}</div>
+      </form>
+    </section>`;
+  }
+
+  function updateTaskForm(form, app, changedField) {
+    const { type, repeat } = form.elements;
+    const task = taskTypes.find(item => changedField === 'repeat' ? item.repeat === repeat.value : item.id === type.value);
+    if (!task) return;
+    type.value = task.id;
+    repeat.value = task.repeat;
+    const once = task.repeat === 'once';
+    for (const fields of form.querySelectorAll('[data-task-fields]')) {
+      fields.hidden = fields.disabled = (fields.dataset.taskFields === 'once') !== once;
+    }
+    for (const fields of form.querySelectorAll('[data-task-weekdays]')) {
+      fields.hidden = fields.disabled = fields.dataset.taskWeekdays !== task.id;
+    }
+    form.querySelector('[data-task-create-error]').hidden = true;
+    form.querySelector('[type="submit"]').textContent = once ? '发布任务' : '保存排班';
+    if (!once) {
+      if (app.remote) updateBatchSchedulePreview(form, app);
+      else updateSchedulePreview(form, app);
+    }
   }
 
   function periodSettings(state, params) {
     const app = currentApp;
     const editing = state.rules.find(rule => rule.id === params.edit && rule.active);
     const departments = state.departments.filter(item => item.active !== false);
-    const days = [1, 2, 3, 4, 5, 6, 0];
-    const activeDepartments = departments.map(({ id, name }) => ({ id, name }));
-    function weekdayFields(selected, multi, name) {
-      return `<fieldset class="settings-weekdays"><legend>固定执行日${multi ? '（可多选）' : ''}</legend>
-        <div class="settings-weekday-grid">${days.map(day => `<label>
-          <input type="${multi ? 'checkbox' : 'radio'}" name="${name}" value="${day}"${selected === day ? ' checked' : ''}${multi ? '' : ' required'}>
-          <span>周${weekdays[day]}</span></label>`).join('')}</div></fieldset>`;
-    }
-    function effectiveDate(value) {
-      return `<label class="field"><span>生效日期</span><input name="startDate" type="date" value="${app.escape(value)}" required></label>`;
-    }
-    function scheduleForm(type, rule, isBatch) {
-      const multi = isBatch && type === 'teaching';
-      const formType = isBatch ? 'batch-rule' : 'rule';
+    function editScheduleForm(rule) {
       const types = ['teaching', 'bedside'].map(id => ({ id, name: app.label(id) }));
-      return `<form data-form="${formType}" class="stack settings-period-form" data-rule-id="${app.escape(rule?.id || '')}">
-        ${rule ? `<label class="field"><span>业务类型</span><select name="type" required>${optionList(types, type)}</select></label>`
-          : `<input type="hidden" name="type" value="${type}">`}
-        ${isBatch ? `<fieldset class="settings-departments"><legend>科室（可多选）</legend>
-          <div>${activeDepartments.map(item => `<label class="check-field">
-            <input type="checkbox" name="deptIds" value="${app.escape(item.id)}">${app.escape(item.name)}</label>`).join('') || empty('无可排班科室。')}</div></fieldset>`
-          : `<label class="field"><span>科室</span><select name="deptId" required>${optionList(activeDepartments, rule?.deptId || '', '请选择科室')}</select></label>`}
-        ${weekdayFields(rule?.weekday ?? 3, multi, isBatch ? 'weekdays' : 'weekday')}
-        ${effectiveDate(rule?.startDate || app.today())}
+      return `<form data-form="rule" class="stack settings-period-form" data-rule-id="${app.escape(rule.id)}">
+        <label class="field"><span>业务类型</span><select name="type" required>${optionList(types, rule.type)}</select></label>
+        <label class="field"><span>科室</span><select name="deptId" required>${optionList(departments, rule.deptId, '请选择科室')}</select></label>
+        ${weekdayFields(rule.weekday, false, 'weekday')}
+        ${startDateField(rule.startDate)}
         <div class="schedule-preview" data-schedule-preview aria-live="polite"></div>
-        <div class="form-actions"><button class="btn primary" type="submit">${rule ? '保存变更' : '保存排班'}</button>
-          ${rule ? button('取消编辑', 'edit', '', 'quiet') : ''}</div>
+        <div class="form-actions"><button class="btn primary" type="submit">保存变更</button>${button('取消编辑', 'edit', '', 'quiet')}</div>
       </form>`;
     }
     return `<div class="settings-periods stack">${[
@@ -615,11 +717,10 @@
         <div class="settings-period-heading"><h2>${app.escape(app.label(type))}</h2>
           <span class="pill ${type === 'teaching' ? 'blue' : 'green'}">${cadence}</span></div>
         <p class="muted">${note}</p>
-        <div class="settings-period-days"><h3>已配置的执行日</h3>
-          <div class="settings-weekday-grid">${days.map(day => `<span class="${weekdaysUsed.has(day) ? 'is-configured' : ''}"
-            aria-label="周${weekdays[day]}${weekdaysUsed.has(day) ? '已配置' : '未配置'}">周${weekdays[day]}</span>`).join('')}</div></div>
-        ${rule ? scheduleForm(type, rule, false) : `<details class="settings-period-editor"${params.ruleType === type ? ' open' : ''}>
-          <summary>＋ 新增排班</summary>${scheduleForm(type, undefined, app.remote)}</details>`}
+        <div class="settings-period-days"><h3>执行日 · 点星期新增排班</h3>
+          <div class="settings-weekday-grid">${scheduleDays.map(day => `<button type="button" class="${weekdaysUsed.has(day) ? 'is-configured' : ''}"
+            data-action="schedule-day" data-value="${type}/${day}" aria-label="为周${weekdays[day]}新增排班${weekdaysUsed.has(day) ? '，已有规则' : ''}">周${weekdays[day]}</button>`).join('')}</div></div>
+        ${rule ? editScheduleForm(rule) : ''}
         <div class="settings-rules"><div class="settings-period-heading"><h3>排班规则</h3><span class="muted">${active.length} 条启用</span></div>
           ${rules.map(item => `<div class="rule-row">
             <div class="rule-main"><div class="task-heading"><strong>${nameOf(state.departments, item.deptId)}</strong>
@@ -631,7 +732,8 @@
       </section>`;
     }).join('')}
       ${['non-teaching', 'other'].map(type => `<section class="card settings-period-card">
-        <div class="settings-period-heading"><h2>${app.escape(app.label(type))}</h2><span class="pill gray">按需上报</span></div>
+        <div class="settings-period-heading"><h2>${app.escape(app.label(type))}</h2><span class="pill gray">不排周期</span></div>
+        <p class="muted">${type === 'other' ? '科室可自主上报，教务也可以派发一次临时任务。' : '科室可按需直接上报。'}</p>
       </section>`).join('')}
     </div>`;
   }
@@ -639,18 +741,22 @@
   function settings(state, params) {
     const app = currentApp;
     const section = settingsSection(params);
+    const showPlans = planTabs.some(([key]) => key === section);
+    const creatingTask = showPlans && (params.create === '1' || Boolean(params.ruleType));
     if (app.actor()?.role !== 'admin') {
       const message = app.remote ? '管理设置需要教务管理员权限。' : '管理设置需要教务管理员权限。可从顶部切换演示身份。';
       return `${pageHead('管理设置', '')}<section class="card">${empty(message)}</section>`;
     }
     let content;
-    if (section === 'schedule') {
+    if (creatingTask) {
+      content = taskCreateSettings(state, params, section);
+    } else if (section === 'schedule') {
       content = periodSettings(state, params);
     } else if (section === 'system') {
       content = `<div class="stack">${userSettings(state, params)}
         ${app.remote ? '<div data-admin-extension></div><div data-reminder-extension></div><div data-backup-extension></div>' : ''}
         ${auditSection(state)}</div>`;
-    } else if (app.remote) {
+    } else if (app.remote || showPlans) {
       content = '<div data-admin-extension></div>';
     } else if (section === 'activity') {
       content = `<section class="card activity-config">
@@ -675,8 +781,12 @@
           ${section === 'system' ? ' aria-current="page"' : ''}>系统管理</button>
       </header>
       <nav class="settings-tabs" aria-label="管理设置分类">${settingsTabs.map(([key, label]) =>
-        `<button type="button" data-action="settings-tab" data-value="${key}"${section === key ? ' aria-current="page"' : ''}>${label}</button>`
+        `<button type="button" data-action="settings-tab" data-value="${key}"${section === key || (key === 'schedule' && showPlans) ? ' aria-current="page"' : ''}>${label}</button>`
       ).join('')}</nav>
+      ${showPlans ? `<nav class="settings-plan-tabs" aria-label="计划与排班分类">${planTabs.map(([key, label]) =>
+        `<button type="button" data-action="settings-tab" data-value="${key}"${section === key ? ' aria-current="page"' : ''}>${label}</button>`
+      ).join('')}</nav>` : ''}
+      ${showPlans && !creatingTask ? `<div class="settings-plan-actions">${button('＋ 新建教学任务', 'create-task', '', 'primary')}</div>` : ''}
       <div class="settings-content" data-settings-section="${section}">${content}</div>
     </div>`;
   }
@@ -763,6 +873,11 @@
         },
         'open-task': () => { const item = task(); if (item) app.go(item.type, { date: item.date, deptId: item.deptId, day: '1' }); },
         'settings-tab': () => app.go('settings', { section: value }),
+        'create-task': () => app.go('settings', { section: section === 'temporary' ? 'temporary' : 'schedule', create: '1' }),
+        'schedule-day': () => {
+          const [ruleType, weekday] = value.split('/');
+          app.go('settings', { section: 'schedule', ruleType, weekday });
+        },
         edit: () => app.go('settings', { section: 'schedule', edit: value }),
         'user-edit': () => app.go('settings', { section: 'system', userEdit: value }),
         'user-disable': () => {
@@ -787,6 +902,8 @@
       if (ruleForm) updateSchedulePreview(ruleForm, app);
       const batchForm = event.target.closest('form[data-form="batch-rule"]');
       if (batchForm) updateBatchSchedulePreview(batchForm, app);
+      const taskForm = event.target.closest('form[data-form="teaching-task"]');
+      if (taskForm) updateTaskForm(taskForm, app, event.target.name);
     };
     host.onsubmit = (event) => {
       const kind = event.target.dataset.form;
@@ -809,7 +926,35 @@
       }
       if (writing || app.actor()?.role !== 'admin') return;
       const control = event.submitter || event.target.querySelector('[type="submit"]');
-      if (kind === 'batch-rule') {
+      if (kind === 'teaching-task') {
+        const type = String(data.get('type'));
+        const once = String(data.get('repeat')) === 'once';
+        const errorBox = event.target.querySelector('[data-task-create-error]');
+        const fail = message => {
+          errorBox.textContent = message;
+          errorBox.hidden = false;
+        };
+        if (once) {
+          const date = String(data.get('date'));
+          const title = String(data.get('title')).trim();
+          if (!date || !title) return fail('请填写执行日期和任务主题。');
+          if (date < app.today()) return fail('执行日期须为今天或以后。');
+          save(control, () => app.store.saveTemporaryTask({
+            deptId: data.get('deptId'), activityTypeId: data.get('activityTypeId'),
+            date, title, note: String(data.get('note') || '').trim()
+          }), '临时任务已发布', () => app.go('settings', { section: 'temporary' }));
+        } else if (app.remote) {
+          const deptIds = data.getAll('deptIds');
+          const weekdays = data.getAll('weekdays').map(Number);
+          if (!deptIds.length || !weekdays.length) return fail('请选择至少一个科室和一个执行日。');
+          save(control, () => app.store.saveRules({ type, deptIds, weekdays, startDate: data.get('startDate') }),
+            result => `已新增 ${result.rules.length} 条排班${result.skipped.length ? `，跳过 ${result.skipped.length} 条已有规则` : ''}。`);
+        } else {
+          save(control, () => app.store.saveRule({
+            type, deptId: data.get('deptId'), weekday: Number(data.get('weekday')), startDate: data.get('startDate')
+          }), '排班规则已保存');
+        }
+      } else if (kind === 'batch-rule') {
         const deptIds = data.getAll('deptIds');
         const weekdays = data.getAll('weekdays').map(Number);
         if (!deptIds.length || !weekdays.length) {
@@ -839,6 +984,7 @@
     };
     host.querySelectorAll('form[data-form="rule"]').forEach(form => updateSchedulePreview(form, app));
     host.querySelectorAll('form[data-form="batch-rule"]').forEach(form => updateBatchSchedulePreview(form, app));
+    host.querySelectorAll('form[data-form="teaching-task"]').forEach(form => updateTaskForm(form, app, 'type'));
   }
 
   let currentApp;
@@ -864,7 +1010,9 @@
     if (backupHost && window.RoundBackup) releases.push(RoundBackup.render(backupHost, params, app));
     const historyHost = host.querySelector('[data-history-list]');
     if (historyHost) {
-      const query = { type: view, ...historyRange(params, selectedDate(params, app.today())),
+      const today = app.today();
+      const selected = selectedDate(params, today);
+      const query = { type: view, ...historyRange(params, selected, defaultsToToday(view, params, selected, today)),
         deptId: state.departments.find(item => item.id === params.deptId)?.id,
         activityTypeId: view === 'other' ? state.activityTypes.find(item => item.id === params.activityTypeId)?.id : undefined };
       const records = calendarRecords(state, view, query.deptId, undefined, query.activityTypeId)

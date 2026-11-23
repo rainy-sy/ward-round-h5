@@ -19,7 +19,7 @@
   };
   const statusLabels = {
     waiting: '等待开始', due: '待上报', grace: '待补报',
-    done: '已完成', late: '补报完成', overdue: '逾期未完成'
+    done: '已完成', late: '补报完成', overdue: '逾期未完成', cancelled: '已撤销'
   };
   const routes = new Set(['home', ...Object.keys(labels), 'settings', 'report', 'record', 'statistics']);
   let releaseView;
@@ -222,7 +222,9 @@
         routeRequest = new AbortController();
         const data = await store.load(from, to, routeRequest.signal, {
           recordId: view === 'record' ? params.id : undefined,
-          taskId: view === 'report' ? params.taskId : undefined
+          taskId: view === 'report' ? params.taskId : undefined,
+          manageTemporary: view === 'settings' && params.section === 'temporary' ? '1' : undefined,
+          workbench: view === 'home' ? '1' : undefined
         });
         if (!viewApp.isCurrent()) return;
         store.replaceState(data);

@@ -166,7 +166,7 @@ function worksheet(rows, widths) {
     + '<sheetData>' + contents + '</sheetData><autoFilter ref="A1:' + lastCell + '"/></worksheet>';
 }
 
-function summaryRows(options, records, instant) {
+function summaryRows(options, records, instant, includeTemporary) {
   const { state, from, to, deptId, teacherId, activityTypeId } = options;
   const type = options.type === 'all' ? '' : options.type;
   const scheduled = new Set(['teaching', 'bedside']);
@@ -186,16 +186,20 @@ function summaryRows(options, records, instant) {
   for (const department of departments) {
     for (const activity of types) {
       const selected = records.filter(record => record.deptId === department.id && record.type === activity);
-      const tasks = (state.tasks || []).filter(task => task.type === activity && task.deptId === department.id
+      const scheduledMetrics = scheduled.has(activity) && !teacherId;
+      const temporaryMetrics = activity === 'other' && !teacherId;
+      const tasks = scheduledMetrics || temporaryMetrics ? (state.tasks || []).filter(task =>
+        task.type === activity && task.deptId === department.id
         && task.active !== false && !task.cancelledAt
+        && (!temporaryMetrics || (task.source === 'temporary' && (!activityTypeId || task.activityTypeId === activityTypeId)))
         && withinRange(activity === 'bedside' ? task.week : task.date))
-        .map(task => ({ ...task, status: taskStore.status(task, state) }));
+        .map(task => ({ ...task, status: taskStore.status(task, state) })) : [];
       const done = task => task.status === 'done' || task.status === 'late';
-      const ended = tasks.filter(task => {
+      const ended = scheduledMetrics ? tasks.filter(task => {
         const cutoff = RoundStore.addDays(activity === 'bedside' ? task.week : task.date, activity === 'bedside' ? 7 : 2);
         return Date.parse(cutoff + 'T00:00:00+08:00') <= timestamp;
-      });
-      const plans = activity === 'other' && !teacherId ? (state.activityPlans || []).filter(plan =>
+      }) : [];
+      const plans = temporaryMetrics ? (state.activityPlans || []).filter(plan =>
         plan.active !== false && plan.deptId === department.id && validDate(plan.from) && validDate(plan.to)
         && (!from || plan.from >= from) && (!to || plan.to <= to)
         && (!activityTypeId || plan.activityTypeId === activityTypeId)) : [];
@@ -213,17 +217,22 @@ function summaryRows(options, records, instant) {
         expiredRate: ended.length ? ended.filter(done).length / ended.length : -1,
         planTarget, planDone, planRate: planTarget ? planDone / planTarget : -1,
       };
-      const taskValues = scheduled.has(activity) && !teacherId
+      const taskValues = scheduledMetrics
         ? [row.total, row.done, row.wait, row.missed, rate(row.done, row.total),
           row.ended, row.endedDone, rate(row.endedDone, row.ended)]
         : Array(8).fill('');
-      const planValues = activity === 'other' && !teacherId && planTarget
+      const planValues = temporaryMetrics && planTarget
         ? [planTarget, planDone, rate(planDone, planTarget)] : Array(3).fill('');
       const participationValues = scheduled.has(activity) ? ['', ''] : [row.teachers, rate(row.count, recordTotal)];
       row.cells = [department.name, labels[activity], row.count,
         from || '', to || '', teacherId ? named(selectedTeachers, teacherId) : '全部',
         activityTypeId ? named(state.activityTypes, activityTypeId) : '全部', chinaTime(instant),
         ...taskValues, ...planValues, ...participationValues];
+      if (includeTemporary) {
+        row.cells.push(...(temporaryMetrics
+          ? [row.total, row.done, row.wait, row.missed, tasks.filter(task => task.status === 'late').length]
+          : Array(5).fill('')));
+      }
       scoped.push(row);
     }
   }
@@ -243,7 +252,9 @@ function summaryRows(options, records, instant) {
     ['科室', '教学活动', '有效记录次数', '开始日期', '结束日期', '教师筛选', '活动类型筛选', '统计时点',
       '应做任务数', '完成任务数（含补报）', '等待任务数', '逾期未完成任务数', '整周期完成进度',
       '已到期应做任务数', '已到期完成任务数', '已到期任务完成率', '活动计划次数', '计划内完成次数', '活动计划达成率',
-      '参与教师数', '科室占比'],
+      '参与教师数', '科室占比', ...(includeTemporary ? [
+        '临时任务总数', '临时任务完成数（含补报）', '临时任务待完成数', '临时任务逾期未完成数', '临时任务补报完成数',
+      ] : [])],
     ...scoped.map(row => row.cells),
   ];
 }
@@ -253,7 +264,10 @@ function buildWorkbook(options) {
   const { state } = options;
   const instant = options.asOf ?? state.asOf ?? new Date().toISOString();
   if (!Number.isFinite(new Date(instant).getTime())) fail(400, 'EXPORT_TIME_INVALID', '统计时点无效。');
-  const summary = summaryRows(options, records, instant);
+  const includeTemporary = !options.type || options.type === 'all' || options.type === 'other';
+  const summary = summaryRows(options, records, instant, includeTemporary);
+  const summaryWidths = [20, 22, 18, 15, 15, 20, 24, 34, 18, 24, 18, 24, 22, 22, 22, 24, 20, 22, 22, 18, 18];
+  if (includeTemporary) summaryWidths.push(18, 28, 22, 26, 24);
   const detail = [['记录编号', '活动日期', '科室', '带教教师', '教学活动', '活动类型', '主题', '参与人员',
     '上报人', '提交时间', '活动说明', '纪要状态', '原始转写', '纪要正文', '附件数', '计划任务编号']];
   for (const record of records) {
@@ -290,7 +304,7 @@ function buildWorkbook(options) {
       + '<xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1"><alignment vertical="top" wrapText="1"/></xf>'
       + '<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0" applyAlignment="1"><alignment vertical="top" wrapText="1"/></xf></cellXfs>'
       + '<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>'],
-    ['xl/worksheets/sheet1.xml', worksheet(summary, [20, 22, 18, 15, 15, 20, 24, 34, 18, 24, 18, 24, 22, 22, 22, 24, 20, 22, 22, 18, 18])],
+    ['xl/worksheets/sheet1.xml', worksheet(summary, summaryWidths)],
     ['xl/worksheets/sheet2.xml', worksheet(detail, [20, 15, 20, 18, 22, 22, 42, 28, 18, 34, 42, 15, 60, 60, 12, 24])],
   ]);
 }

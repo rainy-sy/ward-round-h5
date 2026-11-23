@@ -37,6 +37,9 @@
 
 .report-notes summary { cursor: pointer; font-weight: 600; }
 .report-notes .field { margin-top: 8px; }
+.report-memo :is(p, button) { margin-top: 8px; }
+.report-task-summary { margin-bottom: 10px; overflow-wrap: anywhere; }
+.report-task-summary p { margin-top: 4px; white-space: pre-wrap; }
 .report-media-section { display: grid; gap: 7px; }
 .report-media-section h2 { font-size: 14px; }
 .report-media-section :is(.media-feedback, .media-drafts):empty { display: none; }
@@ -223,9 +226,9 @@
 }
 .stats-advanced summary, .stats-method summary { cursor: pointer; color: var(--blue-deep); font-weight: 600; }
 .stats-advanced summary { min-height: 30px; padding: 4px 0; font-size: 13px; overflow-wrap: anywhere; }
-.stats-advanced summary span { margin-left: 8px; color: var(--muted); font-weight: 400; }
 .stats-advanced .field-grid { margin-top: 6px; gap: 8px; }
 .stats-advanced .field { font-size: 13px; }
+.stats-advanced .form-actions { margin-top: 10px; }
 
 .stats-overview { padding: 12px 10px; text-align: center; }
 .stats-lead { display: grid; gap: 3px; }
@@ -265,7 +268,7 @@
 .stats-departments { padding: 9px 8px 6px; }
 .stats-departments .card-head { align-items: center; margin: 0 2px 5px; }
 .stats-departments .card-head h2 { font-size: 15px; }
-.stats-departments .card-head .btn { min-height: 32px; padding: 4px 7px; font-size: 12px; }
+.stats-scope { font-size: 12px; overflow-wrap: anywhere; text-align: right; }
 .stats-departments .flow-table { font-size: 12px; }
 .stats-departments .flow-table :is(th, td) { padding: 4px; text-align: center; }
 .stats-departments .flow-table thead th, .stats-departments .flow-table tfoot { background: #f4f7fb; }
@@ -274,6 +277,12 @@
 .stats-departments .flow-inline { max-width: 8em; padding: 5px 0; white-space: normal; overflow-wrap: anywhere; text-align: left; }
 .stats-departments .table-sort { min-height: 30px; min-width: 2em; padding: 2px 0; }
 .stats-departments .flow-table tfoot { font-weight: 700; }
+.stats-rate-good { color: var(--green); }
+.stats-rate-moderate { color: var(--amber); }
+.stats-rate-low { color: var(--red); }
+.stats-temporary .card-head { align-items: baseline; }
+.stats-temporary .card-head strong { color: var(--blue-deep); font-size: 22px; white-space: nowrap; }
+.stats-method > .flow-table-scroll { margin-top: 7px; }
 .stats-method p { margin-top: 8px; }
 
 .flow-table-scroll { overflow-x: auto; }
@@ -317,6 +326,8 @@
 .flow-row-link small { display: block; margin-top: 2px; color: #60748f; }
 .flow-row-link strong { overflow-wrap: anywhere; }
 .flow-task-line { font-variant-numeric: tabular-nums; }
+.flow-task-line > span:first-child { overflow-wrap: anywhere; }
+.flow-task-line > .pill { flex-shrink: 0; }
 
 .media-editor, .media-drafts, .media-attachments { display: grid; gap: 10px; }
 .media-editor input[type="file"] { max-width: 100%; font-size: 13px; }

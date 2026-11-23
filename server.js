@@ -195,13 +195,19 @@ function recordsPage(state, query) {
   return { records: selected.slice((page - 1) * pageSize, page * pageSize), total: selected.length, page, pageSize };
 }
 
-function scopedState(state, query) {
+function scopedState(state, query, actor) {
   const { from, to } = dateRange(query);
   const explicitRecord = state.records.find(record => record.id === query.get('recordId'));
   const explicitTaskId = query.get('taskId') || explicitRecord?.taskId;
   const authorizedTasks = new Set((state.lateGrants || []).filter(grant =>
     !grant.usedAt && Date.parse(grant.expiresAt) > Date.parse(state.asOf)).map(grant => grant.taskId));
+  const manageTemporary = actor.role === 'admin' && query.get('manageTemporary') === '1';
+  const workbench = query.get('workbench') === '1';
+  const submittedTasks = workbench ? new Set(state.records.filter(record => record.taskId && !record.voidedAt)
+    .map(record => record.taskId)) : undefined;
   const tasks = state.tasks.filter(task => task.id === explicitTaskId || authorizedTasks.has(task.id)
+    || (manageTemporary && task.source === 'temporary')
+    || (workbench && task.source === 'temporary' && !task.cancelledAt && !submittedTasks.has(task.id))
     || ((!to || (task.startDate || task.date) <= to) && (!from || (task.endDate || task.date) >= from)));
   const taskIds = new Set(tasks.map(task => task.id));
   const weeks = new Set(tasks.filter(task => task.type === 'bedside').map(task => task.deptId + ':' + task.week));
@@ -344,7 +350,7 @@ function requestHandler(data, media, network) {
       if (method === 'GET' && route === '/api/state') {
         const state = data.state(actor, url.searchParams.get('from') || undefined, url.searchParams.get('to') || undefined);
         if (actor.role === 'admin') state.reminderScheduler = scheduler.snapshot();
-        return json(response, 200, url.searchParams.get('scoped') === '1' ? scopedState(state, url.searchParams) : state);
+        return json(response, 200, url.searchParams.get('scoped') === '1' ? scopedState(state, url.searchParams, actor) : state);
       }
       if (method === 'GET' && route === '/api/records') {
         const range = dateRange(url.searchParams);
@@ -354,7 +360,7 @@ function requestHandler(data, media, network) {
         return json(response, 200, data.saveUser(actor, await readJson(request)));
       }
       const catalogRoutes = { '/api/departments': 'saveDepartment', '/api/teachers': 'saveTeacher',
-        '/api/activity-plans': 'saveActivityPlan', '/api/applications': 'saveApplication' };
+        '/api/activity-plans': 'saveActivityPlan', '/api/applications': 'saveApplication', '/api/temporary-tasks': 'saveTemporaryTask' };
       if (method === 'POST' && Object.hasOwn(catalogRoutes, route)) {
         return json(response, 200, data[catalogRoutes[route]](actor, await readJson(request)));
       }

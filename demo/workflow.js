@@ -5,7 +5,7 @@
   const scheduled = new Set(['teaching', 'bedside']);
   const statuses = {
     waiting: 'gray', due: 'blue', grace: 'amber',
-    done: 'green', late: 'amber', overdue: 'red'
+    done: 'green', late: 'amber', overdue: 'red', cancelled: 'gray'
   };
 
   function screen(app, title, description, section) {
@@ -65,6 +65,7 @@
     const actor = app.actor();
     const task = state.tasks.find(item => item.id === params.taskId);
     const type = task?.type || params.type;
+    const temporary = task?.source === 'temporary';
     if (!types.includes(type) || (params.taskId && !task)) {
       return block(host, app, '找不到上报任务', '请从对应的业务入口重新打开。');
     }
@@ -83,13 +84,14 @@
       return block(host, app, '请选择排班任务', '从教学查房日历选择一条本科室任务；当天没有排班时可使用“无排班新建”。', type);
     }
     const grant = lateGrant(task, state);
-    if (task && !['due', 'grace'].includes(app.store.status(task, state)) && !grant) {
+    const status = task && app.store.status(task, state);
+    if (task && !['due', 'grace'].includes(status) && !(temporary && status === 'overdue') && !grant) {
       const recorded = state.records.find(record => !record.voidedAt && record.taskId === task.id);
       if (recorded) {
         app.go('record', { id: recorded.id, ...calendarContext(params, task.date) });
         return;
       }
-      return block(host, app, '当前时段无法上报', app.statusLabel(app.store.status(task, state)) + '。请核对任务日期和上报时段。', type);
+      return block(host, app, '当前时段无法上报', app.statusLabel(status) + '。请核对任务日期和上报时段。', type);
     }
     const teachers = state.teachers.filter(teacher => teacher.deptId === actor.deptId && teacher.active !== false);
     const departments = state.departments;
@@ -103,11 +105,14 @@
     const requestId = global.crypto?.randomUUID?.() || Date.now() + '-' + Math.random().toString(36).slice(2);
     const back = () => backToCalendar(app, type, params, date, task || unscheduled ? { date } : {});
     const section = app.escape(app.label(type));
-    const fixedDate = type === 'teaching';
+    const fixedDate = type === 'teaching' || temporary;
     const automatic = ' <small class="report-auto">自动</small>';
     host.innerHTML = '<header class="report-heading card">'
       + '<button type="button" class="btn quiet" data-back aria-label="返回' + section + '">‹</button>'
       + '<h1>新建' + section + '记录</h1></header>'
+      + (temporary ? '<div class="grant-notice report-task-summary"><strong>临时任务 · ' + app.escape(task.title) + '</strong>'
+        + (task.note ? '<p>' + app.escape(task.note) + '</p>' : '')
+        + (status === 'overdue' ? '<p>已过计划日期，本次提交将记为补报。</p>' : '') + '</div>' : '')
       + (unscheduled ? '<p class="grant-notice">当天没有本科室教学查房排班，记录标记为「非查房日完成」，只计入记录数。</p>' : '')
       + (grant ? '<p class="grant-notice">教务已授权补报，有效至 ' + app.escape(when(grant.expiresAt))
         + '。授权原因 ' + app.escape(grant.reason) + '</p>' : '')
@@ -122,12 +127,22 @@
       + (fixedDate ? ' readonly' : '') + '></label>'
       + '<label class="card field"><span>上报人' + automatic + '</span><input readonly value="' + app.escape(actor.name) + '"></label></div>'
       + (type === 'other' ? '<div class="report-fields field-grid">'
-        + '<label class="card field"><span>活动类型 <b class="report-required" aria-hidden="true">*</b></span><select name="activityTypeId" required><option value="">请选择</option>'
-        + optionList(app, state.activityTypes.filter(item => item.active !== false)) + '</select></label>'
+        + (temporary ? '<label class="card field"><span>活动类型' + automatic + '</span><input readonly value="'
+          + app.escape(name(state.activityTypes, task.activityTypeId)) + '"></label>'
+          + '<input type="hidden" name="activityTypeId" value="' + app.escape(task.activityTypeId) + '">'
+          : '<label class="card field"><span>活动类型 <b class="report-required" aria-hidden="true">*</b></span><select name="activityTypeId" required><option value="">请选择</option>'
+          + optionList(app, state.activityTypes.filter(item => item.active !== false)) + '</select></label>')
         + '<label class="card field"><span>参与人员 <b class="report-required" aria-hidden="true">*</b></span><input name="participants" maxlength="240" required placeholder="填写参与人员"></label></div>' : '')
       + '<label class="card field"><span>主题 <b class="report-required" aria-hidden="true">*</b></span>'
-      + '<input name="topic" maxlength="100" required placeholder="输入本次查房或教学主题"></label>'
+      + '<input name="topic" maxlength="100" required placeholder="输入本次查房或教学主题"'
+      + (temporary ? ' value="' + app.escape(task.title) + '"' : '') + '></label>'
       + '<div id="ward-media"></div>'
+      + '<details class="card report-notes report-memo"><summary>原文与纪要（选填）</summary>'
+      + '<p class="muted">可手工填写，随记录保存为草稿。</p>'
+      + '<label class="field"><span>录音原文或讨论要点</span><textarea name="transcript" rows="3" maxlength="8000"></textarea></label>'
+      + '<button type="button" class="btn secondary" data-report-draft>整理成纪要草稿</button>'
+      + '<label class="field"><span>纪要正文</span><textarea name="memoText" rows="3" maxlength="10000"></textarea></label>'
+      + '<p class="flow-error" data-draft-error role="alert" hidden></p></details>'
       + '<details class="card report-notes"><summary>活动说明（选填）</summary>'
       + '<label class="field"><textarea aria-label="活动说明" name="notes" rows="3" maxlength="2000" placeholder="填写讨论要点或补充说明"></textarea></label></details>'
       + '<section class="flow-submit"><p id="ward-report-error" class="flow-error" role="alert" hidden></p>'
@@ -136,7 +151,7 @@
     host.querySelector('[data-back]').onclick = back;
     const form = host.querySelector('form');
     if (teachers.some(teacher => teacher.id === params.teacherId)) form.elements.teacherId.value = params.teacherId;
-    if (type === 'other' && state.activityTypes.some(item => item.id === params.activityTypeId && item.active !== false)) {
+    if (type === 'other' && !temporary && state.activityTypes.some(item => item.id === params.activityTypeId && item.active !== false)) {
       form.elements.activityTypeId.value = params.activityTypeId;
     }
     const button = form.querySelector('[type="submit"]');
@@ -161,11 +176,33 @@
         name(teachers, form.elements.teacherId.value), when(submittedAt), actor.name
       ].join(' · ')
     });
+    form.querySelector('.report-record-trigger')?.closest('section')?.after(form.querySelector('.report-memo'));
+    const draftError = form.querySelector('[data-draft-error]');
+    form.querySelector('[data-report-draft]').onclick = () => {
+      const transcript = form.elements.transcript.value.trim();
+      const topic = form.elements.topic.value.trim();
+      if (!topic || !transcript || form.elements.memoText.value.trim()) {
+        draftError.textContent = !topic || !transcript
+          ? '请先填写主题和原文。' : '纪要已有内容，清空后可重新整理。';
+        draftError.hidden = false;
+        return;
+      }
+      const draft = draftText(topic, transcript);
+      if (draft.length > form.elements.memoText.maxLength) {
+        draftError.textContent = '整理后的纪要超出长度限制，请缩短原文或手工编辑。';
+        draftError.hidden = false;
+        return;
+      }
+      form.elements.memoText.value = draft;
+      draftError.hidden = true;
+    };
 
     form.addEventListener('submit', async event => {
       event.preventDefault();
       if (busy || recording || pendingMedia) return;
-      const fields = Object.fromEntries(new FormData(form));
+      const { transcript: rawTranscript, memoText, ...fields } = Object.fromEntries(new FormData(form));
+      const transcript = rawTranscript.trim();
+      const text = memoText.trim();
       if (!fields.topic.trim() || (type === 'other' && !fields.participants.trim())) {
         error.textContent = '请填写有效的主题和必填字段。';
         error.hidden = false;
@@ -183,6 +220,8 @@
         if (!app.isCurrent()) return;
         const record = await app.store.submit({
           ...fields, type, taskId: task?.id,
+          ...(temporary ? { date: task.date, activityTypeId: task.activityTypeId } : {}),
+          ...(transcript || text ? { memo: { transcript, text, status: 'draft' } } : {}),
           ...(unscheduled ? { unscheduled: true } : {}),
           ...(!app.remote ? { deptId: actor.deptId, userId: actor.id } : {}),
           attachments, requestId
@@ -220,12 +259,12 @@
     return () => media.destroy();
   }
 
-  function draftText(record, transcript) {
+  function draftText(topic, transcript) {
     const points = transcript
       .split(/[。！？；\r\n]+/)
       .map(point => point.trim())
       .filter(Boolean);
-    return '教学主题\n' + record.topic + '\n\n讨论记录\n'
+    return '教学主题\n' + topic + '\n\n讨论记录\n'
       + points.map(point => '• ' + point).join('\n');
   }
 
@@ -251,7 +290,8 @@
   function renderRecordEdit(host, record, state, app, recordQuery) {
     const teachers = state.teachers.filter(teacher => teacher.deptId === record.deptId && teacher.active !== false && teacher.id !== record.teacherId);
     if (record.teacherId) teachers.unshift({ id: record.teacherId, name: RoundStore.recordTeacherName(state, record) || '原带教教师' });
-    const planned = record.type === 'teaching' && record.taskId;
+    const temporary = record.type === 'other' && Boolean(record.taskId);
+    const planned = (record.type === 'teaching' && record.taskId) || temporary;
     const actor = app.actor();
     host.innerHTML = screen(app, '更正上报记录', '填写更正原因。保存后可在详情查看更正历史。', '记录详情')
       + '<form id="record-edit-form" class="stack"><section class="card stack">'
@@ -261,7 +301,9 @@
       + '<label class="field"><span>带教教师</span><select name="teacherId" required>' + optionList(app, teachers) + '</select></label></div>'
       + '<label class="field"><span>主题</span><input name="topic" value="' + app.escape(record.topic) + '" maxlength="100" required></label>'
       + '<label class="field"><span>活动说明</span><textarea name="notes" maxlength="2000" rows="3">' + app.escape(record.notes) + '</textarea></label>'
-      + (record.type === 'other' ? '<div class="field-grid"><label class="field"><span>活动类型</span><select name="activityTypeId" required>' + optionList(app, state.activityTypes) + '</select></label>'
+      + (record.type === 'other' ? '<div class="field-grid">'
+        + (temporary ? '<label class="field"><span>活动类型</span><input readonly value="' + app.escape(name(state.activityTypes, record.activityTypeId)) + '"></label>'
+          : '<label class="field"><span>活动类型</span><select name="activityTypeId" required>' + optionList(app, state.activityTypes) + '</select></label>')
         + '<label class="field"><span>参与人员</span><input name="participants" value="' + app.escape(record.participants)
         + '" maxlength="240" required></label></div>' : '')
       + '<label class="field"><span>更正原因</span><textarea name="reason" maxlength="1000" rows="2" required placeholder="说明本次修改的内容与原因"></textarea></label></section>'
@@ -272,7 +314,7 @@
     host.querySelector('[data-back]').onclick = () => app.go('record', recordQuery);
     const form = host.querySelector('form');
     form.elements.teacherId.value = record.teacherId;
-    if (record.type === 'other') form.elements.activityTypeId.value = record.activityTypeId;
+    if (record.type === 'other' && !temporary) form.elements.activityTypeId.value = record.activityTypeId;
     form.elements.replaceAttachments.onchange = () => { form.querySelector('[data-replacement]').hidden = !form.elements.replaceAttachments.checked; };
     const submit = form.querySelector('[type="submit"]');
     const message = form.querySelector('[role="alert"]');
@@ -349,6 +391,7 @@
       ['带教教师', RoundStore.recordTeacherName(state, record) || '—'],
       ['上报人', name(state.users, record.userId)],
       ['提交时间', when(record.submittedAt)],
+      ...(task?.source === 'temporary' ? [['任务来源', '临时任务 · ' + task.title]] : []),
       ...(record.type === 'other' ? [
         ['活动类型', name(state.activityTypes, record.activityTypeId)], ['参与人员', record.participants]
       ] : [])
@@ -405,7 +448,7 @@
       const transcript = form.elements.transcript.value.trim();
       if (!transcript) return showError('先填写会议原文或讨论要点。');
       if (form.elements.text.value.trim()) return showError('纪要正文已有内容。清空正文后可重新整理。');
-      form.elements.text.value = draftText(record, transcript);
+      form.elements.text.value = draftText(record.topic, transcript);
       message.hidden = true;
     };
     form.addEventListener('submit', async event => {
@@ -521,6 +564,7 @@
     const teacher = teachers.find(item => item.id === params.teacherId);
     const activity = state.activityTypes.find(item => item.id === params.activityTypeId);
     const taskMetrics = scheduled.has(type) && !teacher;
+    const temporaryMetrics = type === 'other' && !teacher;
     const participationMetrics = !scheduled.has(type);
     const asOf = state.asOf || new Date().toISOString();
     const asOfTime = Date.parse(asOf);
@@ -535,24 +579,27 @@
         record.deptId === department.id && inPeriod(record.date, from, to) &&
         (!teacher || record.teacherId === teacher.id) &&
         (type !== 'other' || !activity || record.activityTypeId === activity.id));
-      const tasks = state.tasks.filter(task => task.type === type && task.deptId === department.id &&
+      const tasks = taskMetrics || temporaryMetrics ? state.tasks.filter(task => task.type === type && task.deptId === department.id &&
         task.active !== false && !task.cancelledAt &&
+        (!temporaryMetrics || (task.source === 'temporary' && (!activity || task.activityTypeId === activity.id))) &&
         inPeriod(type === 'bedside' ? task.week : task.date, from, to))
-        .map(task => ({ ...task, status: app.store.status(task, state) }));
+        .map(task => ({ ...task, status: app.store.status(task, state) })) : [];
       const done = task => ['done', 'late'].includes(task.status);
-      const ended = tasks.filter(expired);
-      const plans = type === 'other' && !teacher ? (state.activityPlans || []).filter(plan => plan.active !== false && plan.deptId === department.id
+      const doneCount = tasks.filter(done).length;
+      const ended = taskMetrics ? tasks.filter(expired) : [];
+      const endedDone = ended.filter(done).length;
+      const plans = temporaryMetrics ? (state.activityPlans || []).filter(plan => plan.active !== false && plan.deptId === department.id
         && plan.from >= from && plan.to <= to && (!activity || plan.activityTypeId === activity.id)) : [];
       const { target: planTarget, completed: planDone } = RoundStore.activityPlanProgress(plans, records);
       return {
         department, records, tasks, total: tasks.length,
-        done: tasks.filter(done).length,
+        done: doneCount,
         late: tasks.filter(task => task.status === 'late').length,
         missed: tasks.filter(task => task.status === 'overdue').length,
         wait: tasks.filter(task => ['waiting', 'due', 'grace'].includes(task.status)).length,
-        ended: ended.length, endedDone: ended.filter(done).length,
-        fullRate: tasks.length ? tasks.filter(done).length / tasks.length : -1,
-        expiredRate: ended.length ? ended.filter(done).length / ended.length : -1,
+        ended: ended.length, endedDone,
+        fullRate: tasks.length ? doneCount / tasks.length : -1,
+        expiredRate: ended.length ? endedDone / ended.length : -1,
         count: records.length, teachers: RoundStore.recordTeacherCount(records),
         planTarget, planDone, planRate: planTarget ? planDone / planTarget : -1
       };
@@ -570,7 +617,7 @@
       ]
       : [{ key: 'department', title: '科室' }, { key: 'count', title: '记录数' }, ...(participationMetrics ? [
         { key: 'teachers', title: '参与教师' }, { key: 'share', title: '占比' }
-      ] : []), ...(type === 'other' && !teacher ? [
+      ] : []), ...(temporaryMetrics ? [
         { key: 'planTarget', title: '计划次数' }, { key: 'planDone', title: '计划内完成' }, { key: 'planRate', title: '计划达成率' }
       ] : [])];
     const wantedSort = params.sort === 'rate' ? 'fullRate' : params.sort;
@@ -583,7 +630,7 @@
       return direction === 'asc' ? difference : -difference;
     });
     const sum = key => scoped.reduce((total, row) => total + row[key], 0);
-    const totals = Object.fromEntries(['total', 'done', 'missed', 'wait', 'ended', 'endedDone', 'planTarget', 'planDone']
+    const totals = Object.fromEntries(['total', 'done', 'late', 'missed', 'wait', 'ended', 'endedDone', 'planTarget', 'planDone']
       .map(key => [key, sum(key)]));
     const records = scoped.flatMap(row => row.records).sort((a, b) => b.submittedAt.localeCompare(a.submittedAt));
     totals.count = recordTotal;
@@ -591,20 +638,28 @@
       totals.teachers = RoundStore.recordTeacherCount(records);
       totals.share = recordTotal ? 1 : -1;
     }
-    const lead = taskMetrics ? ['整周期完成进度', statisticValue(totals, 'fullRate')] : ['有效记录数', totals.count];
+    totals.fullRate = totals.total ? totals.done / totals.total : -1;
+    totals.expiredRate = totals.ended ? totals.endedDone / totals.ended : -1;
+    totals.planRate = totals.planTarget ? totals.planDone / totals.planTarget : -1;
+    const lead = taskMetrics ? ['整周期完成进度', statisticValue(totals, 'fullRate')]
+      : temporaryMetrics && totals.planTarget ? ['活动目标进度', totals.planDone + ' / ' + totals.planTarget]
+        : ['有效记录数', totals.count];
     const participation = ['参与科室', scoped.filter(row => row.count).length];
     const metrics = taskMetrics
       ? [
         [type === 'bedside' ? '应做科室周' : '整周期应查', totals.total],
         [type === 'bedside' ? '达标科室周' : '已完成含补报', totals.done, 'green'],
-        ['逾期未完成', totals.missed, 'red']
+        ['逾期未完成', totals.missed, 'red'],
+        ...(type === 'teaching' ? [['其中补报', totals.late]] : [])
       ]
-      : [participation, ...(participationMetrics ? [['参与教师', totals.teachers, 'green']] : []), ...(type === 'other' && !teacher
-        ? [['计划次数', totals.planTarget], ['计划内完成', totals.planDone, 'green'],
-          ['计划达成率', statisticValue(totals, 'planRate')]] : [])];
+      : [participation, ...(participationMetrics ? [['参与教师', totals.teachers, 'green']] : []),
+        ...(temporaryMetrics && totals.planTarget ? [['有效记录数', totals.count]] : [])];
     const details = taskMetrics ? [
       ['已到期任务完成率', statisticValue(totals, 'expiredRate')], ['已到期应做', totals.ended],
       ['有效记录数', totals.count], participation
+    ] : temporaryMetrics ? [
+      ['计划次数', totals.planTarget], ['计划内完成', totals.planDone, 'green'],
+      ['计划达成率', statisticValue(totals, 'planRate')]
     ] : [];
     const nextParams = { ...params, type, from, to, deptId: active?.id, teacherId: teacher?.id,
       activityTypeId: type === 'other' ? activity?.id : undefined, sort, dir: direction };
@@ -616,41 +671,60 @@
     }).join('');
     const periodButtons = periods.map(period => '<button type="button" data-stat-period="' + period.id
       + '" aria-pressed="' + (from === period.from && to === period.to) + '">' + period.label + '</button>').join('');
-    const columns = allColumns.map(column => '<th scope="col" aria-sort="'
-      + (column.key === sort ? (direction === 'asc' ? 'ascending' : 'descending') : 'none')
-      + '"><button type="button" class="table-sort" data-sort="' + column.key + '">' + column.title
-      + (column.key === sort ? (direction === 'asc' ? ' ↑' : ' ↓') : '') + '</button></th>').join('');
-    const rows = scoped.map(row => '<tr>' + allColumns.map(column => {
-      if (column.key === 'department') return '<th scope="row"><button type="button" class="flow-inline" data-dept="'
-        + app.escape(row.department.id) + '">' + app.escape(row.department.name) + '</button></th>';
-      return '<td>' + statisticValue(row, column.key) + '</td>';
-    }).join('') + '</tr>').join('');
-    const footer = '<tr><th scope="row">合计</th>' + allColumns.slice(1)
-      .map(column => '<td>' + statisticValue(totals, column.key) + '</td>').join('') + '</tr>';
+    const extraKeys = taskMetrics ? ['wait', 'expiredRate', 'count'] : temporaryMetrics ? ['teachers', 'share'] : [];
+    const primaryColumns = allColumns.filter(column => !extraKeys.includes(column.key));
+    const extraColumns = allColumns.filter(column => column.key === 'department' || extraKeys.includes(column.key));
+    const cell = (row, key) => {
+      const value = statisticValue(row, key);
+      if (!['fullRate', 'expiredRate', 'planRate'].includes(key) || row[key] < 0) return '<td>' + value + '</td>';
+      const level = row[key] >= 0.9 ? 'good' : row[key] >= 0.6 ? 'moderate' : 'low';
+      return '<td class="stats-rate-' + level + '">' + value + '</td>';
+    };
+    const table = shownColumns => {
+      const headers = shownColumns.map(column => '<th scope="col" aria-sort="'
+        + (column.key === sort ? (direction === 'asc' ? 'ascending' : 'descending') : 'none')
+        + '"><button type="button" class="table-sort" data-sort="' + column.key + '">' + column.title
+        + (column.key === sort ? (direction === 'asc' ? ' ↑' : ' ↓') : '') + '</button></th>').join('');
+      const rows = scoped.map(row => '<tr><th scope="row"><button type="button" class="flow-inline" data-dept="'
+        + app.escape(row.department.id) + '">' + app.escape(row.department.name) + '</button></th>'
+        + shownColumns.slice(1).map(column => cell(row, column.key)).join('') + '</tr>').join('');
+      return '<div class="flow-table-scroll"><table class="flow-table"><thead><tr>' + headers + '</tr></thead><tbody>'
+        + rows + '</tbody><tfoot><tr><th scope="row">合计</th>'
+        + shownColumns.slice(1).map(column => cell(totals, column.key)).join('') + '</tr></tfoot></table></div>';
+    };
     const drill = active ? scoped[0] : null;
     const filterSummary = [active?.name, teacher?.name, type === 'other' ? activity?.name : undefined].filter(Boolean).join(' · ');
     const teacherOptions = options => '<option value="">全部教师</option>' + optionList(app, options);
     host.innerHTML = '<div class="stack stats-dashboard"><div class="card stats-controls">'
       + '<header class="stats-heading"><button type="button" data-back aria-label="返回工作台">‹</button><h1>数据统计</h1></header>'
       + '<div class="flow-tabs" role="group" aria-label="业务类型">' + controls + '</div>'
-      + '<form class="stats-filters"><div class="stats-periods" role="group" aria-label="统计周期">' + periodButtons + '</div>'
+      + '<form id="statistics-filters" class="stats-filters"><div class="stats-periods" role="group" aria-label="统计周期">' + periodButtons + '</div>'
       + '<div class="stats-date-row">'
       + '<input type="date" name="from" aria-label="开始日期" value="' + from + '" required>'
       + '<span>至</span><input type="date" name="to" aria-label="结束日期" value="' + to + '" required>'
       + '<button class="btn secondary" type="submit">查询</button></div>'
-      + '<details class="stats-advanced"><summary>更多筛选' + (filterSummary ? '<span>' + app.escape(filterSummary) + '</span>' : '') + '</summary>'
-      + '<div class="field-grid">'
-      + '<label class="field"><span>科室</span><select name="deptId"><option value="">全部可查看科室</option>' + optionList(app, departments) + '</select></label>'
-      + '<label class="field"><span>记录教师</span><select name="teacherId">' + teacherOptions(teachers) + '</select></label>'
-      + (type === 'other' ? '<label class="field"><span>活动类型</span><select name="activityTypeId"><option value="">全部类型</option>'
-        + optionList(app, state.activityTypes) + '</select></label>' : '')
-      + '</div></details><p class="flow-error" role="alert" hidden></p></form></div>'
+      + '<p class="flow-error" role="alert" hidden></p></form></div>'
       + '<section class="card stats-overview"><div class="stats-lead"><strong>' + lead[1] + '</strong><h2>' + lead[0] + '</h2></div>'
       + statisticMetrics(metrics) + '</section>'
       + '<section class="card stats-departments"><div class="card-head"><h2>科室明细</h2>'
-      + (app.remote ? '<a class="btn secondary" href="' + app.escape(RoundInsights.exportLink(nextParams)) + '">导出 Excel</a>' : '') + '</div>'
-      + '<div class="flow-table-scroll"><table class="flow-table"><thead><tr>' + columns
-      + '</tr></thead><tbody>' + rows + '</tbody><tfoot>' + footer + '</tfoot></table></div></section>'
+      + (filterSummary ? '<span class="muted stats-scope">' + app.escape(filterSummary) + '</span>' : '') + '</div>'
+      + table(primaryColumns) + '</section>'
+      + (temporaryMetrics ? '<section class="card stats-temporary" data-temporary-statistics><div class="card-head"><h2>临时任务完成</h2>'
+        + '<strong>' + totals.done + ' / ' + totals.total + '</strong></div>'
+        + statisticMetrics([['待完成', totals.wait], ['逾期未完成', totals.missed, 'red'], ['其中补报', totals.late]])
+        + '</section>' : '')
+      + '<details class="card stats-advanced"><summary>更多筛选与导出</summary>'
+      + '<div class="field-grid">'
+      + '<label class="field"><span>科室</span><select name="deptId" form="statistics-filters"><option value="">全部可查看科室</option>'
+      + optionList(app, departments) + '</select></label>'
+      + '<label class="field"><span>记录教师</span><select name="teacherId" form="statistics-filters">' + teacherOptions(teachers) + '</select></label>'
+      + (type === 'other' ? '<label class="field"><span>活动类型</span><select name="activityTypeId" form="statistics-filters"><option value="">全部类型</option>'
+        + optionList(app, state.activityTypes) + '</select></label>' : '')
+      + '</div><div class="form-actions"><button class="btn secondary" type="submit" form="statistics-filters">应用筛选</button>'
+      + (app.remote ? '<a class="btn secondary" href="' + app.escape(RoundInsights.exportLink(nextParams)) + '">导出 Excel</a>' : '')
+      + '</div></details>'
+      + (extraKeys.length ? '<details class="card stats-departments stats-method"' + (extraKeys.includes(sort) ? ' open' : '')
+        + '><summary>科室补充指标</summary>' + table(extraColumns) + '</details>' : '')
       + '<details class="card stats-method"><summary>统计口径</summary><p class="muted">统计截至 ' + app.escape(when(asOf))
       + (app.remote ? '（服务器时间）' : '（浏览器时间）') + '</p>'
       + '<p class="muted">记录按活动日期筛选，任务按计划所属周期查询。'
@@ -658,12 +732,14 @@
       + (taskMetrics && type === 'bedside' ? '床头带教按周开始日期筛选，一科室一周计一项任务。' : '')
       + (teacher ? '教师筛选按实际记录计算，排班按科室统计。' : '')
       + (participationMetrics ? '参与教师按有效记录中的带教教师去重，科室占比按当前筛选范围内的记录总数计算。' : '')
-      + (type === 'other' && !teacher ? '计划指标计算查询范围完整覆盖且目标大于 0 的启用计划。计划内完成按该科室、类型及计划起止日期计数。' : '')
+      + (temporaryMetrics ? '活动目标按科室、类型和目标期间内的有效记录计数。只纳入查询范围完整覆盖且目标大于 0 的启用目标。'
+        + '临时任务按计划日期统计，已取消任务不计入。任务上报的有效记录同样计入对应目标，每条记录计一次。' : '')
       + '</p>' + (details.length ? statisticMetrics(details) : '') + '</details>'
       + '<section class="card" data-trend></section>'
-      + (drill && taskMetrics ? '<section class="card"><h2>' + app.escape(active.name) + '任务</h2>'
+      + (drill && (taskMetrics || temporaryMetrics) ? '<section class="card"><h2>' + app.escape(active.name) + (temporaryMetrics ? '临时任务' : '任务') + '</h2>'
         + (drill.tasks.length ? '<ul class="flow-list">' + drill.tasks.map(task => '<li class="flow-task-line"><span>'
-          + app.escape(task.date) + '</span>' + pill(app, task.status) + '</li>').join('') + '</ul>' : '<p class="empty">所选范围暂无任务。</p>') + '</section>' : '')
+          + app.escape(temporaryMetrics ? task.title + ' · ' + task.date : task.date) + '</span>' + pill(app, task.status) + '</li>').join('')
+          + '</ul>' : '<p class="empty">所选范围暂无任务。</p>') + '</section>' : '')
       + '<section class="card"><div class="card-head"><h2>有效记录明细</h2><span class="pill blue">' + records.length + ' 条</span></div>'
       + '<div data-record-list></div></section></div>';
     RoundInsights.renderTrend(host.querySelector('[data-trend]'), { state, ...nextParams, app });
@@ -675,7 +751,7 @@
     for (const button of host.querySelectorAll('[data-sort]')) button.onclick = () => app.go('statistics', {
       ...nextParams, sort: button.dataset.sort, dir: button.dataset.sort === sort && direction === 'desc' ? 'asc' : 'desc'
     });
-    const filters = host.querySelector('form');
+    const filters = host.querySelector('#statistics-filters');
     filters.elements.deptId.value = active?.id || '';
     filters.elements.teacherId.value = teacher?.id || '';
     if (type === 'other') filters.elements.activityTypeId.value = activity?.id || '';
@@ -689,6 +765,7 @@
       if (next.from > next.to || tooLong) {
         error.textContent = tooLong ? '一次最多查询 366 天。' : '结束日期应晚于或等于开始日期。';
         error.hidden = false;
+        error.scrollIntoView({ block: 'nearest' });
         return;
       }
       error.hidden = true;

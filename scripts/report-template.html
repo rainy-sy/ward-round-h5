@@ -1,0 +1,567 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>医院教学查房上报系统 · 功能汇报</title>
+<style>
+  :root {
+    --ink: #162234;
+    --sub: #5b6b80;
+    --muted: #8796a8;
+    --line: #e3e9f1;
+    --line-soft: #eef2f7;
+    --brand: #1d4ed8;
+    --brand-deep: #1e3a8a;
+    --brand-soft: #eef3ff;
+    --entry: #2563eb;
+    --entry-soft: #eaf1ff;
+    --oper: #0891b2;
+    --oper-soft: #e5f6fa;
+    --proc: #7c3aed;
+    --proc-soft: #f2ebfe;
+    --result: #15803d;
+    --result-soft: #e9f6ee;
+    --amber: #b45309;
+    --amber-soft: #fdf3e4;
+    --bg: #f4f6fa;
+    --card: #ffffff;
+    --shadow: 0 2px 14px rgba(23,43,77,.05);
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    background: var(--bg); color: var(--ink); line-height: 1.75;
+    -webkit-font-smoothing: antialiased;
+  }
+  .wrap { max-width: 1000px; margin: 0 auto; padding: 0 26px 84px; }
+
+  /* ===== 封面 ===== */
+  .cover {
+    background: linear-gradient(125deg, #142b66 0%, #1d4ed8 55%, #3b76ee 100%);
+    color: #fff; border-radius: 0 0 30px 30px; padding: 66px 58px 50px;
+    box-shadow: 0 16px 40px rgba(29,78,216,.20); position: relative; overflow: hidden;
+  }
+  .cover::after {
+    content: ""; position: absolute; right: -70px; top: -90px; width: 320px; height: 320px;
+    border-radius: 50%; background: radial-gradient(circle, rgba(255,255,255,.14), rgba(255,255,255,0) 68%);
+  }
+  .cover .eyebrow { display: inline-block; font-size: 12px; letter-spacing: 3px;
+    background: rgba(255,255,255,.15); padding: 7px 16px; border-radius: 20px; margin-bottom: 24px; }
+  .cover h1 { font-size: 42px; font-weight: 800; letter-spacing: -1px; line-height: 1.22; }
+  .cover .sub { font-size: 18px; opacity: .93; margin-top: 16px; font-weight: 400; max-width: 680px; }
+  .cover .rule { height: 1px; background: rgba(255,255,255,.24); margin: 34px 0 22px; }
+  .cover .meta { display: flex; flex-wrap: wrap; gap: 18px 40px; font-size: 14px; opacity: .94; }
+  .cover .meta b { display: block; font-size: 11px; opacity: .72; letter-spacing: 1.2px; margin-bottom: 4px; font-weight: 500; }
+
+  /* ===== 章节 ===== */
+  section { margin-top: 50px; }
+  .sec-head { display: flex; align-items: center; gap: 15px; margin-bottom: 10px; }
+  .sec-no { flex: 0 0 auto; min-width: 40px; height: 40px; padding: 0 8px; border-radius: 11px;
+    background: linear-gradient(135deg, #1d4ed8, #3b76ee); color: #fff; font-weight: 800; font-size: 15px;
+    display: flex; align-items: center; justify-content: center; box-shadow: 0 4px 12px rgba(29,78,216,.22); }
+  .sec-head h2 { font-size: 26px; font-weight: 780; letter-spacing: -.6px; }
+  .sec-desc { color: var(--sub); font-size: 14.5px; margin: 2px 0 24px 56px; }
+
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 16px;
+    padding: 28px 30px; box-shadow: var(--shadow); }
+  .card + .card { margin-top: 16px; }
+  .lead { font-size: 16px; color: #2c3c52; }
+  .lead b { color: var(--brand); font-weight: 700; }
+  p { font-size: 15px; color: #3a4a60; }
+
+  /* ===== 指标 ===== */
+  .kpis { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; margin-top: 26px; }
+  .kpi { background: #fbfcfe; border: 1px solid var(--line); border-radius: 14px;
+    padding: 22px 16px; text-align: center; }
+  .kpi .n { font-size: 30px; font-weight: 800; color: var(--brand); line-height: 1; }
+  .kpi .l { font-size: 13px; color: var(--sub); margin-top: 10px; }
+
+  /* ===== 目录 ===== */
+  .toc { columns: 2; column-gap: 36px; }
+  .toc a { display: flex; align-items: center; color: var(--ink); text-decoration: none; font-size: 15px;
+    padding: 11px 2px; border-bottom: 1px dashed var(--line); }
+  .toc a:hover { color: var(--brand); }
+  .toc a span { color: var(--brand); font-weight: 700; margin-right: 12px; font-size: 13px; }
+
+  /* ===== 链路总览 ===== */
+  .chain { display: grid; grid-template-columns: repeat(4, 1fr); gap: 0; margin-top: 8px; }
+  .chain-cell { position: relative; padding: 4px 18px; }
+  .chain-cell:not(:last-child)::after {
+    content: "→"; position: absolute; right: -9px; top: 20px; color: #a9b8ca; font-size: 20px; z-index: 2;
+    background: var(--card); padding: 0 2px;
+  }
+  .chain-top { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 700;
+    padding: 5px 12px; border-radius: 20px; margin-bottom: 12px; }
+  .chain-cell.e .chain-top { background: var(--entry-soft); color: var(--entry); }
+  .chain-cell.o .chain-top { background: var(--oper-soft); color: var(--oper); }
+  .chain-cell.p .chain-top { background: var(--proc-soft); color: var(--proc); }
+  .chain-cell.r .chain-top { background: var(--result-soft); color: var(--result); }
+  .chain-top i { font-style: normal; font-size: 11px; opacity: .75; }
+  .chain-cell h4 { font-size: 15px; margin-bottom: 8px; }
+  .chain-cell p { font-size: 13px; color: var(--sub); line-height: 1.65; }
+
+  /* ===== 阶段标题 ===== */
+  .phase-head { display: flex; align-items: center; gap: 12px; margin: 32px 0 16px; }
+  .phase-head:first-child { margin-top: 6px; }
+  .phase-tag { font-size: 13px; font-weight: 700; padding: 6px 14px; border-radius: 8px; letter-spacing: .5px; }
+  .phase-tag.e { background: var(--entry); color: #fff; }
+  .phase-tag.o { background: var(--oper); color: #fff; }
+  .phase-tag.p { background: var(--proc); color: #fff; }
+  .phase-tag.r { background: var(--result); color: #fff; }
+  .phase-head h3 { font-size: 19px; font-weight: 720; }
+  .phase-head .ph-desc { font-size: 13px; color: var(--muted); margin-left: auto; }
+
+  /* ===== 功能卡片 ===== */
+  .fn { background: var(--card); border: 1px solid var(--line); border-radius: 16px;
+    padding: 24px; margin-bottom: 18px; box-shadow: var(--shadow); }
+  .fn-top { display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    padding-bottom: 14px; margin-bottom: 18px; border-bottom: 1px solid var(--line-soft); }
+  .fn-top h4 { font-size: 18px; font-weight: 730; display: flex; align-items: center; gap: 10px; }
+  .fn-idx { font-size: 12px; font-weight: 800; color: #fff; background: #94a3b8;
+    min-width: 24px; height: 24px; border-radius: 7px; display: inline-flex; align-items: center; justify-content: center; }
+  .fn.e .fn-idx { background: var(--entry); } .fn.o .fn-idx { background: var(--oper); }
+  .fn.p .fn-idx { background: var(--proc); } .fn.r .fn-idx { background: var(--result); }
+  .fn-pos { font-size: 12px; color: var(--muted); white-space: nowrap; }
+  .fn-pos b { color: var(--brand); font-weight: 650; }
+  .fn-body { display: grid; grid-template-columns: 270px 1fr; gap: 26px; align-items: start; }
+  .fn-body.rev { grid-template-columns: 1fr 270px; }
+  .shot { text-align: center; }
+  .shot img { width: 100%; max-width: 270px; border-radius: 12px;
+    border: 1px solid var(--line); box-shadow: 0 6px 20px rgba(20,40,80,.10); display: block; margin: 0 auto; }
+  .shot .cap { font-size: 12px; color: var(--muted); margin-top: 9px; }
+  .facts { display: flex; flex-direction: column; gap: 14px; }
+  .fact { display: grid; grid-template-columns: 68px 1fr; gap: 12px; align-items: start; }
+  .fact .k { font-size: 12px; font-weight: 700; color: var(--brand); background: var(--brand-soft);
+    padding: 4px 8px; border-radius: 6px; text-align: center; margin-top: 2px; }
+  .fact .v { font-size: 14px; color: #3b4b61; line-height: 1.7; }
+  .fact .v b { color: var(--ink); }
+  .fact .v ol { margin: 0; padding-left: 18px; }
+  .fact .v li { margin-bottom: 4px; }
+  .fn-foot { margin-top: 16px; padding-top: 12px; border-top: 1px dashed var(--line);
+    font-size: 12.5px; color: var(--sub); }
+  .fn-foot b { color: var(--result); }
+
+  /* ===== 表格 ===== */
+  table { width: 100%; border-collapse: collapse; font-size: 14px; }
+  th, td { text-align: left; padding: 12px 14px; border-bottom: 1px solid var(--line); vertical-align: middle; }
+  th { background: #f7f9fc; color: var(--sub); font-weight: 650; font-size: 13px; }
+  tr:last-child td { border-bottom: none; }
+  .st { display: inline-block; font-size: 12px; font-weight: 700; padding: 3px 10px; border-radius: 20px; white-space: nowrap; }
+  .st.on { background: var(--result-soft); color: var(--result); }
+  .st.part { background: var(--amber-soft); color: var(--amber); }
+  .st.off { background: #eef1f5; color: #7d8b9c; }
+
+  /* ===== 提示框 ===== */
+  .note { border-radius: 12px; padding: 18px 22px; font-size: 14px; margin-top: 18px; line-height: 1.7; }
+  .note.warn { background: var(--amber-soft); border: 1px solid #f0dcb8; color: #75500f; }
+  .note.ok { background: var(--result-soft); border: 1px solid #c9e7d3; color: #145c2e; }
+  .note b { display: block; margin-bottom: 6px; font-size: 15px; }
+
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  .mini { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 20px 22px; box-shadow: var(--shadow); }
+  .mini h4 { font-size: 15px; margin-bottom: 10px; color: var(--brand); }
+  .mini p, .mini li { font-size: 14px; color: #44536a; }
+  .mini ul { list-style: none; }
+  .mini li { padding-left: 16px; position: relative; margin-bottom: 6px; }
+  .mini li::before { content: ""; position: absolute; left: 3px; top: 10px; width: 6px; height: 6px;
+    border-radius: 50%; background: var(--brand); }
+  .mini img { width: 100%; max-width: 280px; border-radius: 12px; border: 1px solid var(--line); display: block; margin: 0 auto; }
+
+  footer { text-align: center; color: var(--muted); font-size: 12.5px; margin-top: 64px;
+    padding-top: 24px; border-top: 1px solid var(--line); }
+
+  @media (max-width: 760px) {
+    .cover { padding: 46px 26px 38px; } .cover h1 { font-size: 30px; }
+    .kpis { grid-template-columns: 1fr 1fr; }
+    .chain { grid-template-columns: 1fr 1fr; gap: 18px 0; }
+    .chain-cell:not(:last-child)::after { display: none; }
+    .toc { columns: 1; }
+    .fn-body, .fn-body.rev { grid-template-columns: 1fr; }
+    .grid2 { grid-template-columns: 1fr; }
+    .phase-head .ph-desc { display: none; }
+  }
+  @media print {
+    body { background: #fff; }
+    .wrap { max-width: 100%; padding: 0 6px 20px; }
+    .cover { box-shadow: none; border-radius: 0; padding: 34px 30px 26px; }
+    .cover h1 { font-size: 30px; }
+    .cover .sub { font-size: 14px; }
+    .cover .meta { font-size: 12px; gap: 12px 26px; }
+    .sec-head h2 { font-size: 21px; }
+    .fn, .card, .mini, .kpi { box-shadow: none; break-inside: avoid; }
+    .fn-body, .fn-body.rev { grid-template-columns: 200px 1fr; gap: 18px; }
+    .shot img { max-width: 200px; }
+    .phase-head { break-after: avoid; }
+    a { color: inherit; text-decoration: none; }
+  }
+</style>
+</head>
+<body>
+
+<div class="cover">
+  <span class="eyebrow">产品功能汇报</span>
+  <h1>医院教学查房上报系统</h1>
+  <div class="sub">面向临床科室的移动上报与教务统一管理一体化平台，覆盖任务排定、材料采集、过程核验、统计归档的完整业务链路。</div>
+  <div class="rule"></div>
+  <div class="meta">
+    <div><b>汇报版本</b>v0.3.3</div>
+    <div><b>汇报日期</b>2026 年 11 月 20 日</div>
+    <div><b>系统形态</b>移动端 H5 + 共享后端服务</div>
+    <div><b>访问地址</b>https://192.168.110.235:8443</div>
+  </div>
+</div>
+
+<div class="wrap">
+
+  <!-- 01 系统概述 -->
+  <section id="overview">
+    <div class="sec-head"><div class="sec-no">01</div><h2>系统概述</h2></div>
+    <div class="sec-desc">建设目标、用户角色与核心价值</div>
+    <div class="card">
+      <p class="lead">本系统面向<b>临床科室</b>与<b>教务管理部门</b>两类用户，分别提供移动端教学活动的上报采集能力与后台的统一管理能力。科室人员通过移动设备提交查房活动及现场材料；教务管理员在后台完成排班、核验、统计与归档。两类用户共用同一地址与账号体系，数据实时贯通。</p>
+      <div class="kpis">
+        <div class="kpi"><div class="n">4</div><div class="l">业务上报入口</div></div>
+        <div class="kpi"><div class="n">100%</div><div class="l">自动化测试通过率</div></div>
+        <div class="kpi"><div class="n">4</div><div class="l">科室角色账号</div></div>
+        <div class="kpi"><div class="n">51</div><div class="l">已梳理需求项</div></div>
+      </div>
+      <div class="note ok">
+        <b>核心价值</b>
+        将分散于即时通信与纸质单据的教学查房记录，整合为"任务自动排定—移动端规范上报—材料自动水印—后台自动统计—一键导出归档"的闭环流程，实现过程可追溯、结果可考核、材料可核验。
+      </div>
+    </div>
+  </section>
+
+  <!-- 目录 -->
+  <section id="toc">
+    <div class="sec-head"><div class="sec-no" style="background:#94a3b8;box-shadow:none">◆</div><h2>汇报目录</h2></div>
+    <div class="card">
+      <div class="toc">
+        <a href="#overview"><span>01</span>系统概述</a>
+        <a href="#chain"><span>02</span>业务逻辑总览</a>
+        <a href="#demo"><span>03</span>全流程功能详解</a>
+        <a href="#catalog"><span>04</span>管理配置</a>
+        <a href="#ops"><span>05</span>权限、运维与保障</a>
+        <a href="#matrix"><span>06</span>功能清单总览</a>
+        <a href="#todo"><span>07</span>当前状态与后续计划</a>
+        <a href="#accounts"><span>08</span>演示账号与访问说明</a>
+      </div>
+    </div>
+  </section>
+
+  <!-- 02 业务逻辑总览 -->
+  <section id="chain">
+    <div class="sec-head"><div class="sec-no">02</div><h2>业务逻辑总览</h2></div>
+    <div class="sec-desc">以"入口—操作—处理—结果反馈"为主线的四层业务链路</div>
+    <div class="card">
+      <div class="chain">
+        <div class="chain-cell e">
+          <div class="chain-top">入口层 <i>ENTRY</i></div>
+          <h4>任务触达</h4>
+          <p>工作台集中呈现待办与提醒；月历展示排班任务与执行状态，作为上报行为的统一起点。</p>
+        </div>
+        <div class="chain-cell o">
+          <div class="chain-top">操作层 <i>OPERATION</i></div>
+          <h4>信息采集</h4>
+          <p>四类活动统一进入标准表单，自动带入基础信息，由上报人补充主题、教师与现场材料。</p>
+        </div>
+        <div class="chain-cell p">
+          <div class="chain-top">处理层 <i>PROCESSING</i></div>
+          <h4>校验与水印</h4>
+          <p>服务端完成格式校验、时长与容量限制核验，并对图片、视频、音频统一叠加溯源水印。</p>
+        </div>
+        <div class="chain-cell r">
+          <div class="chain-top">结果层 <i>FEEDBACK</i></div>
+          <h4>状态反馈</h4>
+          <p>任务状态实时更新，统计指标同步变化，记录支持核验、导出与更正留痕。</p>
+        </div>
+      </div>
+      <div class="note ok">
+        <b>链路说明</b>
+        四类上报入口中，教学查房与非教学日查房由排班任务驱动，床头带教与其他教学活动支持直接上报。四类入口共用同一套材料处理、统计与归档机制，保证口径一致、数据互通。
+      </div>
+    </div>
+  </section>
+
+  <!-- 03 全流程功能详解 -->
+  <section id="demo">
+    <div class="sec-head"><div class="sec-no">03</div><h2>全流程功能详解</h2></div>
+    <div class="sec-desc">以下界面均取自真实系统运行，截图中的业务数据为脱敏样例</div>
+
+    <!-- 入口层 -->
+    <div class="phase-head"><span class="phase-tag e">入口层</span><h3>任务触达与状态总览</h3><span class="ph-desc">确定"从哪里开始、要做什么"</span></div>
+
+    <div class="fn e">
+      <div class="fn-top"><h4><span class="fn-idx">01</span>教务工作台与任务提醒</h4><span class="fn-pos">链路位置：<b>入口</b> → 操作 → 处理 → 结果</span></div>
+      <div class="fn-body">
+        <div class="shot"><img src="{{IMG:homeBefore}}" alt="教务工作台"><div class="cap">教务工作台 · 初始状态</div></div>
+        <div class="facts">
+          <div class="fact"><span class="k">功能作用</span><span class="v">作为系统统一入口，按用户角色呈现差异化的工作视图，集中展示应用入口与待办任务。</span></div>
+          <div class="fact"><span class="k">使用场景</span><span class="v">教务管理员登录后掌握全院查房任务概况；科室人员登录后查看本科室待上报事项。</span></div>
+          <div class="fact"><span class="k">关键步骤</span><span class="v"><ol><li>通过统一地址访问并使用账号登录；</li><li>系统依据角色自动切换工作台视图；</li><li>在"任务提醒"区查看待上报与待执行事项。</li></ol></span></div>
+          <div class="fact"><span class="k">结果反馈</span><span class="v">用户进入系统后即可明确当前待办范围，无需逐页查找任务。初始状态下界面无冗余演示数据。</span></div>
+        </div>
+      </div>
+      <div class="fn-foot">权限差异：<b>教务账号查看全院范围，科室账号仅查看本科室范围。</b></div>
+    </div>
+
+    <div class="fn e">
+      <div class="fn-top"><h4><span class="fn-idx">02</span>教学查房月历与任务视图</h4><span class="fn-pos">链路位置：<b>入口</b> → 操作 → 处理 → 结果</span></div>
+      <div class="fn-body rev">
+        <div class="facts">
+          <div class="fact"><span class="k">功能作用</span><span class="v">以月历形式呈现排班任务及其执行状态，作为上报操作的直接入口。</span></div>
+          <div class="fact"><span class="k">使用场景</span><span class="v">科室人员确认近期查房安排并进入上报；教务管理员核查排班执行情况。</span></div>
+          <div class="fact"><span class="k">关键步骤</span><span class="v"><ol><li>切换月份定位目标日期；</li><li>依据状态标记识别待上报、已完成、逾期与等待开始的任务；</li><li>点击目标日期查看当日任务详情，进入上报流程。</li></ol></span></div>
+          <div class="fact"><span class="k">结果反馈</span><span class="v">排班规则保存后，对应日期自动生成任务标记；上报完成后状态由"待上报"更新为"已完成"。</span></div>
+        </div>
+        <div class="shot"><img src="{{IMG:calendarBefore}}" alt="教学查房月历"><div class="cap">教学查房月历 · 排班后</div></div>
+      </div>
+      <div class="fn-foot">排班机制：<b>按"科室 + 执行日 + 循环周期"批量生成，设一次即长期生效。</b></div>
+    </div>
+
+    <!-- 操作层 -->
+    <div class="phase-head"><span class="phase-tag o">操作层</span><h3>标准上报与材料采集</h3><span class="ph-desc">完成"填什么、传什么、怎么交"</span></div>
+
+    <div class="fn o">
+      <div class="fn-top"><h4><span class="fn-idx">03</span>上报表单与现场材料提交</h4><span class="fn-pos">链路位置：入口 → <b>操作</b> → 处理 → 结果</span></div>
+      <div class="fn-body">
+        <div class="shot"><img src="{{IMG:reportForm}}" alt="上报表单"><div class="cap">科室上报表单</div></div>
+        <div class="facts">
+          <div class="fact"><span class="k">功能作用</span><span class="v">为四类教学活动提供统一的信息采集界面，规范上报字段并承载现场材料的添加与提交。</span></div>
+          <div class="fact"><span class="k">使用场景</span><span class="v">科室人员在查房现场通过移动设备录入活动信息，并同步提交照片、录音或视频作为凭证。</span></div>
+          <div class="fact"><span class="k">关键步骤</span><span class="v"><ol><li>从任务卡或应用入口进入表单，科室、日期与上报人由系统自动带入；</li><li>选择带教教师并填写活动主题与内容；</li><li>添加图片、录音或视频，可多次添加并统一提交；</li><li>点击提交，由服务端执行校验与材料处理。</li></ol></span></div>
+          <div class="fact"><span class="k">结果反馈</span><span class="v">提交成功后生成正式记录，现场材料自动叠加溯源水印，对应任务状态同步更新。</span></div>
+        </div>
+      </div>
+      <div class="fn-foot">录入约束：<b>图片不超过 10MB，视频不超过 15 秒，音频不超过 50MB；带教教师名录由账号自动同步。</b></div>
+    </div>
+
+    <!-- 处理层 -->
+    <div class="phase-head"><span class="phase-tag p">处理层</span><h3>服务端校验与材料水印</h3><span class="ph-desc">实现"材料可信、来源可溯"</span></div>
+
+    <div class="fn p">
+      <div class="fn-top"><h4><span class="fn-idx">04</span>材料校验、水印与记录核验</h4><span class="fn-pos">链路位置：入口 → 操作 → <b>处理</b> → 结果</span></div>
+      <div class="fn-body rev">
+        <div class="facts">
+          <div class="fact"><span class="k">功能作用</span><span class="v">在服务端完成材料格式与规格校验，并对通过校验的材料叠加带教教师、服务器时间与上报人水印。</span></div>
+          <div class="fact"><span class="k">使用场景</span><span class="v">教务管理员核对上报记录的真实性；记录作为教学考核与归档凭证被查阅时。</span></div>
+          <div class="fact"><span class="k">关键步骤</span><span class="v"><ol><li>提交请求触发服务端格式、时长与容量校验；</li><li>校验通过后按材料类型执行水印处理；</li><li>教务在记录详情中查看材料与水印，并进行核对。</li></ol></span></div>
+          <div class="fact"><span class="k">结果反馈</span><span class="v">记录详情完整展示科室、日期、带教教师、上报人、提交时间、主题与内容；现场材料可直接查看水印，支持单条下载与归档导出。</span></div>
+        </div>
+        <div class="shot"><img src="{{IMG:recordDetail}}" alt="记录详情与材料水印"><div class="cap">记录详情 · 材料水印</div></div>
+      </div>
+      <div class="fn-foot">核验能力：<b>水印由服务端强制叠加，不依赖终端；"纪要"区支持人工录入与确认留痕。</b></div>
+    </div>
+
+    <!-- 结果层 -->
+    <div class="phase-head"><span class="phase-tag r">结果层</span><h3>状态更新、统计分析与归档</h3><span class="ph-desc">形成"看得见、查得到、导得出"的结果</span></div>
+
+    <div class="fn r">
+      <div class="fn-top"><h4><span class="fn-idx">05</span>任务状态实时更新</h4><span class="fn-pos">链路位置：入口 → 操作 → 处理 → <b>结果</b></span></div>
+      <div class="fn-body">
+        <div class="shot"><img src="{{IMG:calendarAfter}}" alt="操作后月历"><div class="cap">上报完成后 · 月历出现完成标记</div></div>
+        <div class="facts">
+          <div class="fact"><span class="k">功能作用</span><span class="v">将上报结果即时映射回任务视图，使执行状态在科室端与教务端保持一致。</span></div>
+          <div class="fact"><span class="k">使用场景</span><span class="v">科室确认上报是否生效；教务管理员实时掌握全院或本科室的任务完成进度。</span></div>
+          <div class="fact"><span class="k">关键步骤</span><span class="v"><ol><li>上报记录通过校验并完成保存；</li><li>系统定位关联任务并更新其状态标记；</li><li>刷新月历与统计视图即可获取最新结果。</li></ol></span></div>
+          <div class="fact"><span class="k">结果反馈</span><span class="v">对应日期的任务由"待上报"转为"已完成"，统计完成率同步变化，无需依赖通知或人工确认。</span></div>
+        </div>
+      </div>
+      <div class="fn-foot">数据一致性：<b>任务状态、记录列表与统计指标取自同一数据源，刷新即时生效。</b></div>
+    </div>
+
+    <div class="fn r">
+      <div class="fn-top"><h4><span class="fn-idx">06</span>数据统计与导出归档</h4><span class="fn-pos">链路位置：入口 → 操作 → 处理 → <b>结果</b></span></div>
+      <div class="fn-body rev">
+        <div class="facts">
+          <div class="fact"><span class="k">功能作用</span><span class="v">按业务类型与时间维度汇总上报结果，提供完成率分析与明细导出能力。</span></div>
+          <div class="fact"><span class="k">使用场景</span><span class="v">教务管理员开展周期性教学质量管理、科室横向对比与考核数据归档。</span></div>
+          <div class="fact"><span class="k">关键步骤</span><span class="v"><ol><li>选择教学查房、非教学日查房、床头带教或其他活动页签；</li><li>切换周、月、季、年周期，或指定自定义日期范围；</li><li>查看应做、完成、逾期、等待与完成率指标及科室明细；</li><li>按需导出 Excel 汇总表或单条记录归档包。</li></ol></span></div>
+          <div class="fact"><span class="k">结果反馈</span><span class="v">生成可核对的科室完成明细与每日记录趋势，支持一键导出；界面同时提供每日有效记录趋势图。</span></div>
+        </div>
+        <div class="shot"><img src="{{IMG:statistics}}" alt="数据统计"><div class="cap">教务端 · 数据统计</div></div>
+      </div>
+      <div class="fn-foot">统计口径：<b>指标名称、计分点、完成率分母等业务定义待院方最终确认。</b></div>
+    </div>
+
+    <div class="note warn">
+      <b>口径待确认事项</b>
+      指标名称与展示顺序、"正常完成"的计分点、完成率分母、补报记录是否计入、水印时间的取值定义，目前按合理业务假设实现。正式作为考核依据前，须由院方确认并固化口径。
+    </div>
+  </section>
+
+  <!-- 04 管理配置 -->
+  <section id="catalog">
+    <div class="sec-head"><div class="sec-no">04</div><h2>管理配置</h2></div>
+    <div class="sec-desc">基础数据与排班规则在后台统一维护，一次配置长期生效</div>
+
+    <div class="fn o">
+      <div class="fn-top"><h4><span class="fn-idx">07</span>周期性排班配置</h4><span class="fn-pos">作用对象：<b>任务生成</b></span></div>
+      <div class="fn-body">
+        <div class="shot"><img src="{{IMG:schedule}}" alt="周期配置"><div class="cap">管理设置 · 周期配置</div></div>
+        <div class="facts">
+          <div class="fact"><span class="k">功能作用</span><span class="v">按业务类型配置排班周期，自动批量生成查房任务，替代逐条手工创建。</span></div>
+          <div class="fact"><span class="k">使用场景</span><span class="v">教务管理员在周期初设定全院或特定科室的长期查房安排。</span></div>
+          <div class="fact"><span class="k">关键步骤</span><span class="v"><ol><li>选择业务类型与适用科室；</li><li>设定执行日、循环周期与生效日期；</li><li>预览将生成的日期，确认无误后保存；</li><li>在规则列表中进行查看、编辑或停用。</li></ol></span></div>
+          <div class="fact"><span class="k">结果反馈</span><span class="v">对应日期在月历中自动生成任务；规则停用仅影响后续任务，历史记录与已完成记录不受影响。</span></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="fn o">
+      <div class="fn-top"><h4><span class="fn-idx">08</span>教师名录与基础数据维护</h4><span class="fn-pos">作用对象：<b>上报关联</b></span></div>
+      <div class="fn-body rev">
+        <div class="facts">
+          <div class="fact"><span class="k">功能作用</span><span class="v">维护科室、教师与活动类型等基础数据，为上报表单提供标准选项与统计维度。</span></div>
+          <div class="fact"><span class="k">使用场景</span><span class="v">新增科室人员、调整所属科室、定义其他教学活动的分类与计划目标时。</span></div>
+          <div class="fact"><span class="k">关键步骤</span><span class="v"><ol><li>在账号管理中新增或调整科室人员；</li><li>系统依据账号自动派生教师名录；</li><li>在上报表单的教师下拉中直接选用；</li><li>科室与活动类型可独立增删改与停用。</li></ol></span></div>
+          <div class="fact"><span class="k">结果反馈</span><span class="v">账号与教师名录保持单一维护入口，消除两处数据不一致；历史记录保留原有教师名称，支持后续更正。</span></div>
+        </div>
+        <div class="shot"><img src="{{IMG:teachers}}" alt="教师名录"><div class="cap">教师名录 · 由账号同步</div></div>
+      </div>
+      <div class="fn-foot">维护原则：<b>账号管理为唯一人员维护入口，教师名录自动派生，避免重复维护。</b></div>
+    </div>
+  </section>
+
+  <!-- 05 权限运维 -->
+  <section id="ops">
+    <div class="sec-head"><div class="sec-no">05</div><h2>权限、运维与保障</h2></div>
+    <div class="sec-desc">保障数据边界清晰、操作全程可查、运维可回退</div>
+
+    <div class="fn e">
+      <div class="fn-top"><h4><span class="fn-idx">09</span>账号、角色与科室三重权限隔离</h4><span class="fn-pos">作用对象：<b>数据边界</b></span></div>
+      <div class="fn-body">
+        <div class="shot"><img src="{{IMG:permission}}" alt="权限隔离"><div class="cap">外科账号视角 · 仅呈现本科室数据</div></div>
+        <div class="facts">
+          <div class="fact"><span class="k">功能作用</span><span class="v">依据账号角色与所属科室限定数据可见范围，防止跨科室信息越权访问。</span></div>
+          <div class="fact"><span class="k">使用场景</span><span class="v">多科室并行上报时，各科室人员仅处理本科室任务；教务管理员统筹全院数据。</span></div>
+          <div class="fact"><span class="k">关键步骤</span><span class="v"><ol><li>为人员分配账号、角色与所属科室；</li><li>系统按身份过滤任务、记录与统计视图；</li><li>按应用维度单独配置功能开关。</li></ol></span></div>
+          <div class="fact"><span class="k">结果反馈</span><span class="v">科室账号仅查看本科室数据，教务账号可查看全院；未登录访问业务接口返回鉴权失败。</span></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="fn p">
+      <div class="fn-top"><h4><span class="fn-idx">10</span>提醒规则的自动检查与队列生成</h4><span class="fn-pos">状态：<b>通道待接入</b></span></div>
+      <div class="fn-body rev">
+        <div class="facts">
+          <div class="fact"><span class="k">功能作用</span><span class="v">按配置规则周期性检查任务状态，命中条件时生成待发提醒队列。</span></div>
+          <div class="fact"><span class="k">使用场景</span><span class="v">任务临近执行日或出现逾期未上报时，系统提前形成提醒事项。</span></div>
+          <div class="fact"><span class="k">关键步骤</span><span class="v"><ol><li>配置提醒类型、适用科室、触发时间与提前天数；</li><li>服务启动时及每 60 秒执行一次自动检查；</li><li>命中规则的任务写入待发队列并标记状态。</li></ol></span></div>
+          <div class="fact"><span class="k">结果反馈</span><span class="v">队列已可稳定生成并支持追溯；当前尚未接入钉钉工作通知通道，因此未向终端真实发送消息。</span></div>
+        </div>
+        <div class="shot"><img src="{{IMG:reminders}}" alt="提醒队列"><div class="cap">提醒规则 · 待发队列</div></div>
+      </div>
+      <div class="fn-foot">当前状态：<b>队列生成能力已就绪，消息发送依赖院方提供钉钉应用授权。</b></div>
+    </div>
+
+    <div class="fn r">
+      <div class="fn-top"><h4><span class="fn-idx">11</span>数据备份、恢复与操作留痕</h4><span class="fn-pos">作用对象：<b>运维保障</b></span></div>
+      <div class="fn-body">
+        <div class="shot"><img src="{{IMG:backup}}" alt="备份恢复"><div class="cap">系统工具 · 备份与恢复</div></div>
+        <div class="facts">
+          <div class="fact"><span class="k">功能作用</span><span class="v">提供数据备份与恢复能力，并对关键操作进行审计记录，保障数据安全与过程可追溯。</span></div>
+          <div class="fact"><span class="k">使用场景</span><span class="v">版本升级或数据调整前创建备份；记录填写有误时执行更正并保留原始版本。</span></div>
+          <div class="fact"><span class="k">关键步骤</span><span class="v"><ol><li>在系统工具区创建数据备份；</li><li>需要时选择备份并执行恢复，恢复前自动校验；</li><li>对已提交记录发起更正，填写更正原因；</li><li>在审计日志中查询操作人与操作时间。</li></ol></span></div>
+          <div class="fact"><span class="k">结果反馈</span><span class="v">更正后保留原始版本与更正原因，全程写入审计日志，可查询、可追溯、可回退。</span></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 06 功能清单 -->
+  <section id="matrix">
+    <div class="sec-head"><div class="sec-no">06</div><h2>功能清单总览</h2></div>
+    <div class="sec-desc">对照需求规格 v3.1，当前实现状态一览</div>
+    <div class="card">
+      <table>
+        <thead><tr><th style="width:20%">能力域</th><th>已实现并验证内容</th><th style="width:16%">状态</th></tr></thead>
+        <tbody>
+          <tr><td>上报与材料</td><td>四类活动上报、录音与图片视频上传、材料水印、断点续传、单条导出</td><td><span class="st on">已实现</span></td></tr>
+          <tr><td>排班与任务</td><td>批量周期排班、月历状态标记、任务自动生成、规则查看编辑与停用</td><td><span class="st on">已实现</span></td></tr>
+          <tr><td>统计与归档</td><td>多维筛选、完成率、科室明细、Excel 导出、趋势图、数据备份与恢复</td><td><span class="st on">已实现</span></td></tr>
+          <tr><td>权限与留痕</td><td>账号、角色与科室隔离，审计日志，记录更正与历史版本保留</td><td><span class="st on">已实现</span></td></tr>
+          <tr><td>录音</td><td>录制、保存与回放能力已具备；iOS、安卓及钉钉客户端真机验证待执行</td><td><span class="st part">部分完成</span></td></tr>
+          <tr><td>材料水印</td><td>服务端强制水印已实现；水印时间的业务定义待院方确认</td><td><span class="st part">部分完成</span></td></tr>
+          <tr><td>纪要</td><td>人工录入与确认留痕已具备；AI 转写与结构化总结待接入</td><td><span class="st part">部分完成</span></td></tr>
+          <tr><td>钉钉接入</td><td>免登与工作通知尚未接入；提醒能力当前仅生成待发队列</td><td><span class="st off">待接入</span></td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- 07 当前状态与后续计划 -->
+  <section id="todo">
+    <div class="sec-head"><div class="sec-no">07</div><h2>当前状态与后续计划</h2></div>
+    <div class="sec-desc">核心功能已完成并通过自测，以下为交付前需推进的事项</div>
+    <div class="grid2">
+      <div class="mini">
+        <h4>院方业务口径确认</h4>
+        <ul>
+          <li>五项指标的名称与展示顺序</li>
+          <li>"正常完成"计分点与补报归属规则</li>
+          <li>完成率分母与水印时间取值定义</li>
+          <li>排班删除采用停用还是物理删除</li>
+        </ul>
+      </div>
+      <div class="mini">
+        <h4>外部服务接入</h4>
+        <ul>
+          <li>钉钉免登与组织架构选人</li>
+          <li>钉钉工作通知通道</li>
+          <li>AI 语音转文字服务</li>
+          <li>AI 结构化总结服务</li>
+        </ul>
+      </div>
+      <div class="mini">
+        <h4>真机环境验收</h4>
+        <ul>
+          <li>iPhone、安卓与钉钉客户端的证书信任</li>
+          <li>移动端录音、拍照与视频时长判定</li>
+          <li>部署机 ffmpeg 与字体环境核验</li>
+        </ul>
+      </div>
+      <div class="mini">
+        <h4>正式部署准备</h4>
+        <ul>
+          <li>统一测试口令调整为独立密码</li>
+          <li>自签证书替换为可信证书或正式域名</li>
+          <li>确认部署环境与数据备份策略</li>
+        </ul>
+      </div>
+    </div>
+    <div class="note ok">
+      <b>质量现状</b>
+      自动化测试全部通过（112 项），浏览器冒烟测试在 390px 与 320px 视口下均通过，代码已推送至版本仓库主分支。核心功能真实可用，剩余事项均属院方口径确认、外部服务授权与真机环境验证范畴，不影响主流程的完整演示。
+    </div>
+  </section>
+
+  <!-- 08 账号与访问 -->
+  <section id="accounts">
+    <div class="sec-head"><div class="sec-no">08</div><h2>演示账号与访问说明</h2></div>
+    <div class="sec-desc">演示环境的访问方式与账号配置</div>
+    <div class="card">
+      <table>
+        <thead><tr><th style="width:24%">账号</th><th style="width:22%">角色</th><th>用途</th></tr></thead>
+        <tbody>
+          <tr><td>admin</td><td>教务管理员</td><td>排班配置、全院统计、材料核验、导出归档</td></tr>
+          <tr><td>teacher1</td><td>科室人员（内科）</td><td>任务查看、活动上报、材料提交</td></tr>
+          <tr><td>teacher2</td><td>科室人员（外科）</td><td>权限隔离验证、本科室数据查看</td></tr>
+          <tr><td>teacher3</td><td>科室人员</td><td>多科室上报场景验证</td></tr>
+        </tbody>
+      </table>
+      <div class="note warn">
+        <b>访问说明</b>
+        演示地址为 https://192.168.110.235:8443，需在同一内网环境下访问。当前使用自签证书，首次访问需确认安全提示后继续；上述账号使用统一演示口令，正式部署前须替换为独立密码与可信证书。
+      </div>
+    </div>
+  </section>
+
+  <footer>
+    医院教学查房上报系统 · 功能汇报　|　v0.3.3　|　截图取自真实系统运行中的脱敏样例数据
+  </footer>
+
+</div>
+</body>
+</html>

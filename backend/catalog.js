@@ -71,6 +71,12 @@ function dateValue(value) {
   return timestamp;
 }
 
+function hasPendingTemporaryTask(state, field, id) {
+  const reported = new Set((state.records || []).filter(record => !record.voidedAt).map(record => record.taskId));
+  return (state.tasks || []).some(task => task.source === 'temporary' && task[field] === id
+    && !task.cancelledAt && !reported.has(task.id));
+}
+
 function createCatalog({ read, write, adminWrite, userFor, auditEntry, revokeSessions }) {
   function snapshot() {
     const state = read();
@@ -122,6 +128,9 @@ function createCatalog({ read, write, adminWrite, userFor, auditEntry, revokeSes
         if (hasUsers || hasRules) {
           fail(409, '该科室仍有启用的用户或排班，请先调整后再停用。', 'DEPARTMENT_IN_USE');
         }
+        if (existing?.active !== false && hasPendingTemporaryTask(state, 'deptId', department.id)) {
+          fail(409, '该科室仍有未完成的临时任务，请先调整任务。', 'DEPARTMENT_IN_USE');
+        }
         for (const member of (state.users || []).filter((item) => item.deptId === department.id)) {
           revokeSessions(member.id);
         }
@@ -172,6 +181,9 @@ function createCatalog({ read, write, adminWrite, userFor, auditEntry, revokeSes
       };
       if (duplicateName(state.activityTypes, type)) {
         fail(409, '该活动类型已存在，请编辑或重新启用原类型。', 'ACTIVITY_TYPE_EXISTS');
+      }
+      if (!type.active && existing?.active !== false && hasPendingTemporaryTask(state, 'activityTypeId', type.id)) {
+        fail(409, '该类型仍有未完成的临时任务，请先调整任务。', 'ACTIVITY_TYPE_IN_USE');
       }
       return persist(state, 'activityTypes', existing, type, user, 'activity-type');
     });
