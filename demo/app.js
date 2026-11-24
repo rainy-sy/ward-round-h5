@@ -155,6 +155,7 @@
   }
 
   function renderSignIn() {
+    document.body.dataset.view = 'signin';
     document.title = '登录 · 教学查房上报系统';
     const dingtalkReady = Boolean(integrationState?.dingtalk?.configured);
     host.innerHTML = '<section class="card signin-card">'
@@ -261,6 +262,7 @@
     const hash = window.location.hash;
     const [requested, query] = hash.slice(1).split('?');
     const view = routes.has(requested) ? requested : 'home';
+    document.body.dataset.view = view;
     const params = Object.fromEntries(new URLSearchParams(query));
     window.scrollTo(0, 0);
     document.title = (labels[view] || ({

@@ -272,9 +272,12 @@
     const start = monthStart(selected);
     const year = Number(start.slice(0, 4));
     return `<div class="month-picker-row">
-      <button type="button" class="icon-btn" aria-label="上一月" data-action="period" data-value="${shiftMonth(start, -1)}">${icon('left', 18)}</button>
-      <button type="button" class="month-picker-trigger" data-action="month-open" aria-haspopup="dialog">${monthLabel(selected)} ${icon('calendar', 16)}</button>
-      <button type="button" class="icon-btn" aria-label="下一月" data-action="period" data-value="${shiftMonth(start, 1)}">${icon('right', 18)}</button>
+      <span class="filter-label">查询月份</span>
+      <span class="month-steps">
+        <button type="button" class="icon-btn" aria-label="上一月" data-action="period" data-value="${shiftMonth(start, -1)}">${icon('left', 18)}</button>
+        <button type="button" class="month-picker-trigger" data-action="month-open" aria-haspopup="dialog">${start.slice(0, 4)}-${start.slice(5, 7)}</button>
+        <button type="button" class="icon-btn" aria-label="下一月" data-action="period" data-value="${shiftMonth(start, 1)}">${icon('right', 18)}</button>
+      </span>
     </div>
     <dialog class="month-picker-dialog" aria-labelledby="month-picker-title" data-month="${start}">
       <h2 id="month-picker-title">选择月份</h2>
@@ -289,9 +292,12 @@
     const start = weekStart(selected);
     const end = addDays(start, 6);
     return `<div class="month-picker-row">
-      <button type="button" class="icon-btn" aria-label="上一周" data-action="period" data-value="${addDays(selected, -7)}">${icon('left', 18)}</button>
-      <strong>${shortDate(start)} – ${shortDate(end)}</strong>
-      <button type="button" class="icon-btn" aria-label="下一周" data-action="period" data-value="${addDays(selected, 7)}">${icon('right', 18)}</button>
+      <span class="filter-label">查询周</span>
+      <span class="month-steps">
+        <button type="button" class="icon-btn" aria-label="上一周" data-action="period" data-value="${addDays(selected, -7)}">${icon('left', 18)}</button>
+        <strong class="month-picker-trigger">${shortDate(start)} – ${shortDate(end)}</strong>
+        <button type="button" class="icon-btn" aria-label="下一周" data-action="period" data-value="${addDays(selected, 7)}">${icon('right', 18)}</button>
+      </span>
     </div>`;
   }
 
@@ -328,6 +334,10 @@
     return `<div class="calendar-page-head">
       ${back}<h1>${title}</h1><div class="calendar-head-actions">${actions}</div>
     </div>`;
+  }
+
+  function headBack(action, value, label) {
+    return `<button type="button" class="head-back" data-action="${action}" data-value="${value}" aria-label="${label}">${icon('left', 20)}</button>`;
   }
 
   function calendarFilters(state, deptId, choices = {}) {
@@ -374,7 +384,7 @@
 
   function dayHeading(view, date, showWeek = false) {
     const title = currentApp.escape(currentApp.label(view));
-    return calendarHead(`${shortDate(date)} ${title}`, button(showWeek ? '‹ 周历' : '‹ 月历', 'day-back', date, 'quiet'));
+    return calendarHead(`${shortDate(date)} ${title}`, headBack('day-back', date, showWeek ? '返回周历' : '返回月历'));
   }
 
   function unscheduledAction(state, date, today) {
@@ -443,7 +453,7 @@
       ${kpi(weekly ? '完成率' : '待完成', weekly ? rate : remaining, 'slate')}
       ${weekly ? '' : kpi('其中补报', late, 'amber')}
       </div>`;
-    return `<div class="calendar-page">${calendarHead(app.escape(app.label(view)), button('‹ 工作台', 'navigate', 'home', 'quiet'),
+    return `<div class="calendar-page">${calendarHead(app.escape(app.label(view)), headBack('navigate', 'home', '返回工作台'),
       button('数据统计', 'stats', view, 'quiet'))}
       ${calendarFilters(state, department, { teachers, teacher, date: selected, bedside: weekly, showWeek,
         ...(weekly ? {} : { labels: { dept: '查房科室', teacher: '查房教师' } }) })}
@@ -499,7 +509,7 @@
     const isTodayMonth = monthStart(today) === start;
     const pendingTasks = tasks.filter(task => task.date >= start && task.date <= end && !isComplete(taskStatus(task, state)))
       .sort((first, second) => first.date.localeCompare(second.date));
-    return `<div class="calendar-page">${calendarHead(app.escape(app.label(view)), button('‹ 工作台', 'navigate', 'home', 'quiet'),
+    return `<div class="calendar-page">${calendarHead(app.escape(app.label(view)), headBack('navigate', 'home', '返回工作台'),
       button('数据统计', 'stats', view, 'quiet'))}
       ${calendarFilters(state, department, { showTypes: isOther, activityType, date: selected })}
       <div class="kpi-grid">
