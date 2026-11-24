@@ -540,11 +540,15 @@
 
   function userSettings(state, params) {
     const app = currentApp;
-    if (!app.remote) return '<section class="card record-section"><h2>账号管理</h2><p class="muted">连接服务端后可管理实名账号、密码及启用状态。</p></section>';
+    if (!app.remote) return '<section class="card record-section"><h2>账号</h2><p class="muted">连接服务端后可管理实名账号、密码及启用状态。</p></section>';
     const editing = state.users.find(user => user.id === params.userEdit);
+    const open = Boolean(editing);
     return `<section class="card record-section">
-      <div class="card-head"><h2>${editing ? '编辑用户' : '新增用户'}</h2>${editing ? button('新增用户', 'user-edit', '', 'quiet') : ''}</div>
-      <form data-form="user" data-user-id="${app.escape(editing?.id || '')}" class="stack">
+      <div class="card-head"><h2>账号</h2>
+        <button type="button" class="btn secondary" data-action="user-new"${open ? ' hidden' : ''}>＋ 新增账号</button></div>
+      <p class="muted">科室人员的账号会自动生成教师名录；停用账号不影响历史记录。</p>
+      <form data-form="user" data-user-id="${app.escape(editing?.id || '')}" class="stack"${open ? '' : ' hidden'}>
+        <h3>${editing ? '编辑账号' : '新增账号'}</h3>
         <label class="field"><span>登录用户名</span><input ${editing ? 'readonly' : 'name="username" required pattern="[A-Za-z0-9._\\-]{3,64}" placeholder="例如 li.medicine"'} value="${app.escape(editing?.id || '')}" minlength="3" maxlength="64"></label>
         <div class="field-grid">
           <label class="field"><span>姓名</span><input name="name" value="${app.escape(editing?.name || '')}" maxlength="80" required></label>
@@ -554,8 +558,10 @@
         </div>
         <fieldset><legend>可使用的应用</legend>${modules.filter(item => ['teaching', 'non-teaching', 'bedside', 'other'].includes(item.id)).map(item => `<label class="check-field"><input type="checkbox" name="applicationIds" value="${item.id}"${!editing || !state.userApplications || !Object.hasOwn(state.userApplications, editing.id) || state.userApplications[editing.id].includes(item.id) ? ' checked' : ''}>${app.escape(item.title)}</label>`).join('')}<p class="muted">科室人员按勾选结果授权；教务管理员保留全院管理权限。</p></fieldset>
         <label class="field"><span>${editing ? '新密码，留空保留原密码' : '登录密码'}</span><input name="password" type="password" autocomplete="new-password" minlength="8" maxlength="1024"${editing ? '' : ' required'}></label>
-        <div class="form-actions"><button type="submit" class="btn primary">保存用户</button></div>
+        <div class="form-actions"><button type="submit" class="btn primary">保存账号</button>
+          <button type="button" class="btn quiet" data-action="user-cancel">取消</button></div>
       </form>
+      <div class="admin-list-head"><strong>已有账号</strong><span class="muted">${state.users.length} 个</span></div>
       <div class="account-list">${state.users.map(user => `<div class="rule-row">
         <div class="rule-main"><strong>${app.escape(user.name)}</strong> <span class="pill ${user.active === false ? 'gray' : 'green'}">${user.active === false ? '已停用' : '已启用'}</span>
         <p>${nameOf(state.departments, user.deptId)} · ${user.role === 'admin' ? '教务管理员' : '科室人员'}</p>
@@ -565,21 +571,57 @@
     </section>`;
   }
 
+  const auditLabels = {
+    'rule.create': '新增排班', 'rule.update': '修改排班', 'rule.disable': '停用排班',
+    'temporary-task.create': '发布临时任务', 'temporary-task.update': '修改临时任务', 'temporary-task.cancel': '撤销临时任务',
+    'department.create': '新增科室', 'department.update': '修改科室',
+    'teacher.create': '新增教师', 'teacher.update': '修改教师',
+    'activity-type.create': '新增活动类型', 'activity-type.update': '修改活动类型',
+    'activity-plan.create': '新增活动目标', 'activity-plan.update': '修改活动目标', 'activity-plan.disable': '停用活动目标',
+    'application.create': '修改应用配置', 'application.update': '修改应用配置',
+    'user.create': '新增账号', 'user.update': '修改账号',
+    'record.submit': '提交记录', 'record.update': '更正记录', 'record.void': '撤销记录',
+    'record.authorize-late': '授权补报', 'memo.save': '保存纪要', 'memo.confirm': '确认纪要',
+    'backup.create': '创建备份', 'backup.restore': '恢复备份', 'backup.delete': '删除备份',
+    'reminder.create': '新增提醒规则', 'reminder.update': '修改提醒规则', 'reminder.disable': '停用提醒规则',
+    'reminder.check': '自动检查提醒',
+    'integration.dingtalk.bind': '绑定钉钉账号', 'integration.dingtalk.unbind': '解绑钉钉账号'
+  };
+
+  // 日志里只展示人能看懂的对象名，不再暴露内部 id。
+  function auditTarget(event, state) {
+    const id = event.entityId || event.targetId;
+    const find = (items, map) => {
+      const item = (items || []).find(row => row.id === id);
+      return item ? map(item) : '';
+    };
+    switch (event.entityType) {
+      case 'department': return find(state.departments, item => item.name);
+      case 'teacher': return find(state.teachers, item => item.name);
+      case 'activity-type': return find(state.activityTypes, item => item.name);
+      case 'user': return find(state.users, item => item.name);
+      case 'temporary-task': return find(state.tasks, item => item.title);
+      case 'rule': return find(state.rules, item => nameOf(state.departments, item.deptId) + ' · 周' + weekdays[item.weekday]);
+      case 'activity-plan': return find(state.activityPlans, item =>
+        nameOf(state.departments, item.deptId) + ' · ' + nameOf(state.activityTypes, item.activityTypeId));
+      default: return '';
+    }
+  }
+
   function auditSection(state) {
     const app = currentApp;
     if (!app.remote) return '';
-    const labels = {
-      'rule.create': '新增排班', 'rule.update': '修改排班', 'rule.disable': '停用排班',
-      'temporary-task.create': '发布临时任务', 'temporary-task.update': '修改临时任务', 'temporary-task.cancel': '撤销临时任务',
-      'activity-type.create': '新增活动类型', 'user.create': '新增用户', 'user.update': '修改用户',
-      'record.submit': '提交记录', 'record.update': '更正记录', 'record.void': '撤销记录',
-      'record.authorize-late': '授权补报', 'memo.save': '保存纪要', 'memo.confirm': '确认纪要'
-    };
     const events = state.auditLogs || [];
-    return `<section class="card record-section"><div class="card-head"><h2>最近操作日志</h2><span class="pill gray">最近100条</span></div>
-      ${events.length ? `<ol class="audit-list">${events.map(event => `<li><div class="task-heading"><strong>${app.escape(labels[event.action] || event.action)}</strong><span class="muted">${app.escape(when(event.at || event.createdAt))}</span></div>
-        <p>${app.escape(event.actorName || state.users.find(user => user.id === event.actorId)?.name || event.actorId)} · ${event.entityType === 'record' ? `<button class="flow-inline audit-target" type="button" data-action="record" data-value="${app.escape(event.entityId || event.targetId)}">查看记录</button>` : `<span class="audit-target">${app.escape(event.entityId || event.targetId)}</span>`}</p>
-        ${event.reason ? `<p class="muted">原因 ${app.escape(event.reason)}</p>` : ''}</li>`).join('')}</ol>` : empty('暂无操作日志。')}
+    return `<section class="card record-section"><div class="card-head"><h2>操作日志</h2><span class="pill gray">最近100条</span></div>
+      ${events.length ? `<ol class="audit-list">${events.map(event => {
+        const name = auditTarget(event, state);
+        const target = event.entityType === 'record'
+          ? `<button class="flow-inline audit-target" type="button" data-action="record" data-value="${app.escape(event.entityId || event.targetId)}">查看记录</button>`
+          : (name ? `<span class="audit-target">${app.escape(name)}</span>` : '');
+        return `<li><div class="task-heading"><strong>${app.escape(auditLabels[event.action] || '其他操作')}</strong><span class="muted">${app.escape(when(event.at || event.createdAt))}</span></div>
+        <p>${app.escape(event.actorName || state.users.find(user => user.id === event.actorId)?.name || event.actorId)}${target ? ' · ' + target : ''}</p>
+        ${event.reason ? `<p class="muted">原因 ${app.escape(event.reason)}</p>` : ''}</li>`;
+      }).join('')}</ol>` : empty('暂无操作日志。')}
     </section>`;
   }
 
@@ -642,10 +684,25 @@
     display.innerHTML = '<strong>未来 8 周排班预览</strong>' + list.join('');
   }
 
+  // 一级分类按「管什么」划分：基础资料 → 任务 → 系统运转。
   const settingsTabs = [
-    ['departments', '科室'], ['teachers', '教师'], ['activity', '活动类型'], ['schedule', '计划与排班']
+    ['departments', '科室'], ['teachers', '教师'], ['activity', '活动类型'],
+    ['schedule', '任务'], ['system', '系统']
   ];
-  const planTabs = [['schedule', '周期排班'], ['temporary', '临时任务'], ['goals', '活动目标']];
+  // 二级名称刻意不与一级重名，避免出现「计划与排班 › 周期排班」这种套娃。
+  const settingsPanels = {
+    schedule: [['schedule', '周期排班'], ['temporary', '临时任务'], ['goals', '活动目标']],
+    system: [['accounts', '账号'], ['apps', '应用与接入'], ['reminders', '提醒'], ['data', '数据安全']]
+  };
+  // 「临时任务」「活动目标」属于一级的「任务」。
+  const taskSections = settingsPanels.schedule.map(([key]) => key);
+  function groupOf(section) {
+    return taskSections.includes(section) ? 'schedule' : section;
+  }
+  function settingsPanel(section, params) {
+    if (section !== 'system') return undefined;
+    return settingsPanels.system.some(([key]) => key === params.panel) ? params.panel : 'accounts';
+  }
   const taskTypes = [
     { id: 'teaching', repeat: 'biweekly', frequency: '每两周' },
     { id: 'bedside', repeat: 'weekly', frequency: '每周' },
@@ -659,8 +716,7 @@
     if (params.edit || params.ruleType) return 'schedule';
     if (params.userEdit) return 'system';
     if (params.adminSection === 'activityPlans') return 'goals';
-    if (params.section === 'system' || settingsTabs.some(([key]) => key === params.section)
-      || planTabs.some(([key]) => key === params.section)) return params.section;
+    if (settingsTabs.some(([key]) => key === params.section) || taskSections.includes(params.section)) return params.section;
     return catalogSections.get(params.adminSection) || 'departments';
   }
 
@@ -791,8 +847,10 @@
   function settings(state, params) {
     const app = currentApp;
     const section = settingsSection(params);
-    const showPlans = planTabs.some(([key]) => key === section);
-    const creatingTask = showPlans && (params.create === '1' || Boolean(params.ruleType));
+    const group = groupOf(section);
+    const panel = settingsPanel(section, params);
+    const panels = settingsPanels[group];
+    const creatingTask = section === 'schedule' && (params.create === '1' || Boolean(params.ruleType));
     if (app.actor()?.role !== 'admin') {
       const message = app.remote ? '管理设置需要教务管理员权限。' : '管理设置需要教务管理员权限。可从顶部切换演示身份。';
       return `${pageHead('管理设置', '')}<section class="card">${empty(message)}</section>`;
@@ -803,10 +861,18 @@
     } else if (section === 'schedule') {
       content = periodSettings(state, params);
     } else if (section === 'system') {
-      content = `<div class="stack">${userSettings(state, params)}
-        ${app.remote ? '<div data-admin-extension></div><div data-reminder-extension></div><div data-backup-extension></div>' : ''}
-        ${auditSection(state)}</div>`;
-    } else if (app.remote || showPlans) {
+      if (panel === 'apps') {
+        content = app.remote ? '<div data-admin-extension></div>' : applicationPreview(state);
+      } else if (panel === 'reminders') {
+        content = app.remote ? '<div data-reminder-extension></div>'
+          : `<section class="card"><p class="muted">连接共享服务后可配置任务提醒。</p></section>`;
+      } else if (panel === 'data') {
+        content = `<div class="stack">${app.remote ? '<div data-backup-extension></div>'
+          : '<section class="card"><p class="muted">连接共享服务后可创建与恢复备份。</p></section>'}${auditSection(state)}</div>`;
+      } else {
+        content = `<div class="stack">${userSettings(state, params)}</div>`;
+      }
+    } else if (app.remote || section === 'goals' || section === 'temporary') {
       content = '<div data-admin-extension></div>';
     } else if (section === 'activity') {
       content = `<section class="card activity-config">
@@ -823,22 +889,34 @@
         <strong>${app.escape(item.name)}</strong>${teachers ? `<p class="muted">${nameOf(state.departments, item.deptId)}</p>` : ''}
         </div></div>`).join('') || empty('暂无资料。')}</section>`;
     }
+    const addTask = (section === 'schedule' || section === 'temporary') && !creatingTask;
+    const addHint = section === 'temporary' ? '临时任务与一次性教学任务共用同一个表单' : '排班任务与一次性任务都在这里创建';
     return `<div class="settings-view">
       <header class="settings-heading">
         <button type="button" class="back-link" data-action="navigate" data-value="home">${icon('left', 16)} 工作台</button>
         <h1>管理设置</h1>
-        <button class="btn quiet settings-system" type="button" data-action="settings-tab" data-value="system"
-          ${section === 'system' ? ' aria-current="page"' : ''}>系统管理</button>
       </header>
       <nav class="settings-tabs" aria-label="管理设置分类">${settingsTabs.map(([key, label]) =>
-        `<button type="button" data-action="settings-tab" data-value="${key}"${section === key || (key === 'schedule' && showPlans) ? ' aria-current="page"' : ''}>${label}</button>`
+        `<button type="button" data-action="settings-tab" data-value="${key}"${group === key ? ' aria-current="page"' : ''}>${label}</button>`
       ).join('')}</nav>
-      ${showPlans ? `<nav class="settings-plan-tabs" aria-label="计划与排班分类">${planTabs.map(([key, label]) =>
-        `<button type="button" data-action="settings-tab" data-value="${key}"${section === key ? ' aria-current="page"' : ''}>${label}</button>`
-      ).join('')}</nav>` : ''}
-      ${showPlans && !creatingTask ? `<div class="settings-plan-actions">${button('＋ 新建教学任务', 'create-task', '', 'primary')}</div>` : ''}
-      <div class="settings-content" data-settings-section="${section}">${content}</div>
+      ${panels ? `<nav class="settings-panels" aria-label="管理设置子分类">${panels.map(([key, label]) => {
+        const active = group === 'system' ? panel === key : section === key;
+        return `<button type="button" data-action="${group === 'system' ? 'settings-panel' : 'settings-tab'}"
+          data-value="${key}"${active ? ' aria-current="page"' : ''}>${label}</button>`;
+      }).join('')}</nav>` : ''}
+      ${addTask ? `<div class="settings-plan-actions">${button('＋ 新建任务', 'create-task', '', 'secondary')}
+        <span class="muted">${addHint}</span></div>` : ''}
+      <div class="settings-content" data-settings-section="${section}"${panel ? ` data-settings-panel="${panel}"` : ''}>${content}</div>
     </div>`;
+  }
+
+  function applicationPreview(state) {
+    const app = currentApp;
+    return `<section class="card"><div class="card-head"><h2>应用开关</h2><span class="pill gray">${(state.applications || []).length || 4} 个应用</span></div>
+      ${(state.applications || []).map(item => `<div class="admin-item"><div class="admin-item-main">
+        <div class="admin-item-title"><strong>${app.escape(item.name)}</strong>
+        <span class="pill ${item.enabled === false ? 'gray' : 'green'}">${item.enabled === false ? '已关闭' : '已开启'}</span></div></div></div>`).join('')
+    || empty('连接共享服务后可配置应用开关。')}</section>`;
   }
 
   function attach(view, host, params, app) {
@@ -923,13 +1001,28 @@
         },
         'open-task': () => { const item = task(); if (item) app.go(item.type, { date: item.date, deptId: item.deptId, day: '1' }); },
         'settings-tab': () => app.go('settings', { section: value }),
-        'create-task': () => app.go('settings', { section: section === 'temporary' ? 'temporary' : 'schedule', create: '1' }),
+        'settings-panel': () => app.go('settings', { section: 'system', panel: value }),
+        'create-task': () => app.go('settings', { section: 'schedule', create: '1' }),
         'schedule-day': () => {
           const [ruleType, weekday] = value.split('/');
           app.go('settings', { section: 'schedule', ruleType, weekday });
         },
         edit: () => app.go('settings', { section: 'schedule', edit: value }),
-        'user-edit': () => app.go('settings', { section: 'system', userEdit: value }),
+        'user-edit': () => app.go('settings', { section: 'system', panel: 'accounts', userEdit: value }),
+        'user-new': () => {
+          const form = host.querySelector('form[data-form="user"]');
+          if (!form) return;
+          form.hidden = false;
+          el.hidden = true;
+          form.querySelector('input[name="name"]')?.focus({ preventScroll: true });
+        },
+        'user-cancel': () => {
+          const form = host.querySelector('form[data-form="user"]');
+          if (form?.dataset.userId) { app.go('settings', { section: 'system', panel: 'accounts' }); return; }
+          if (form) form.hidden = true;
+          const add = host.querySelector('[data-action="user-new"]');
+          if (add) add.hidden = false;
+        },
         'user-disable': () => {
           if (writing || app.actor()?.role !== 'admin' || !window.confirm('停用该账号？停用后该用户将无法登录。')) return;
           const user = app.state().users.find(item => item.id === value);
@@ -1026,7 +1119,7 @@
           username: data.get('username') || undefined,
           name: String(data.get('name')).trim(), deptId: data.get('deptId'), role: data.get('role'),
           active: data.get('active') === 'true', password: data.get('password'), applicationIds: data.getAll('applicationIds')
-        }), '用户已保存', user => app.go('settings', { section: 'system', userEdit: user.id }));
+        }), '用户已保存', user => app.go('settings', { section: 'system', panel: 'accounts', userEdit: user.id }));
       } else if (kind === 'late') {
         save(control, () => app.store.authorizeLate(event.target.dataset.taskId, { reason: String(data.get('reason')).trim() }),
           '已授权48小时补报', () => app.go(view, params));

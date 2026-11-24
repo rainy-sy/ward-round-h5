@@ -6,13 +6,11 @@
   padding: 0 6px;
   background: var(--surface);
 }
-.settings-heading h1 { font-size: 17px; }
+.settings-heading h1 { font-size: 17px; font-weight: 600; }
 .settings-heading .back-link { justify-self: start; margin: 0; padding-right: 2px; }
-.settings-heading .settings-system { justify-self: end; padding: 4px 6px; font-size: 13px; }
-.settings-heading .settings-system[aria-current] { background: var(--blue-soft); }
 .settings-tabs {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(5, minmax(0, 1fr));
   background: var(--surface);
   border-block: 1px solid var(--line);
 }
@@ -23,9 +21,9 @@
   border: 0;
   background: transparent;
   color: var(--muted);
-  font-size: 14px;
+  font-size: 13px;
 }
-.settings-tabs button[aria-current] { color: var(--blue-deep); font-weight: 650; }
+.settings-tabs button[aria-current] { color: var(--blue-deep); font-weight: 600; }
 .settings-tabs button[aria-current]::after {
   position: absolute;
   right: calc(50% - 12px);
@@ -38,35 +36,40 @@
 }
 .settings-content { margin-top: 12px; }
 .settings-content > .stack > .record-section:first-child { margin-top: 0; }
-.settings-plan-tabs {
+.settings-panels {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
   gap: 4px;
   padding: 4px;
   margin-bottom: 12px;
   border: 1px solid var(--line);
   border-radius: 9px;
-  background: #edf2f8;
+  background: #f2f4f7;
 }
-.settings-plan-tabs button {
-  min-height: 40px;
-  padding: 4px;
+.settings-panels button {
+  min-height: 36px;
+  padding: 4px 2px;
   border: 0;
   border-radius: 6px;
   background: transparent;
   color: var(--muted);
-  font-size: 14px;
+  font-size: 13px;
 }
-.settings-plan-tabs button[aria-current] {
+.settings-panels button[aria-current] {
   background: var(--surface);
   color: var(--blue-deep);
-  font-weight: 650;
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(16, 32, 56, .08);
 }
 .settings-plan-actions {
   display: flex;
-  justify-content: flex-end;
-  margin-block-end: 12px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-block-end: 10px;
 }
+.settings-plan-actions .muted { font-size: 11px; color: #999999; }
 .task-create-card > .muted { margin-top: 4px; }
 .task-create-form.settings-period-form { margin: 14px 0 0; }
 .task-create-form .field { min-width: 0; }
@@ -94,16 +97,16 @@
   place-items: center;
   min-height: 35px;
   padding-block: 3px;
-  border: 0;
+  border: 1px dashed #d5dfec;
   border-radius: 6px;
-  background: #f2f5fa;
-  color: var(--muted);
+  background: #fbfcfe;
+  color: #8a97a8;
   font-size: 12px;
   white-space: nowrap;
 }
 .settings-weekday-grid > button { padding-inline: 0; cursor: pointer; }
-.settings-weekday-grid > button:hover { background: var(--blue-soft); color: var(--blue-deep); }
-.settings-weekday-grid .is-configured { background: var(--blue-soft); color: var(--blue-deep); font-weight: 650; }
+.settings-weekday-grid > button:hover { background: var(--blue-soft); border-color: #9ecbff; color: var(--blue-deep); }
+.settings-weekday-grid .is-configured { background: var(--blue-soft); border: 1px solid #a9d3ff; color: var(--blue-deep); font-weight: 600; }
 .settings-weekday-grid label { position: relative; }
 .settings-weekday-grid input {
   position: absolute;
@@ -114,7 +117,7 @@
   opacity: 0;
   cursor: pointer;
 }
-.settings-weekday-grid input:checked + span { background: var(--blue); color: white; font-weight: 650; }
+.settings-weekday-grid input:checked + span { background: var(--blue); border: 1px solid var(--blue); color: white; font-weight: 600; }
 .settings-weekday-grid input:focus-visible + span { outline: 2px solid var(--blue-deep); outline-offset: 2px; }
 .settings-period-form { margin-block: 10px; }
 .settings-period-form fieldset { min-width: 0; padding: 0; margin: 0; border: 0; }
@@ -137,7 +140,13 @@
 .admin-summary::-webkit-details-marker { display: none; }
 .admin-summary::before { content: "›"; color: #9aa6b6; font-size: 18px; line-height: 1; }
 .admin-section[open] > .admin-summary::before { transform: rotate(90deg); }
+/* 只有一个区块的页面没有折叠必要，去掉箭头与手型，直接展示内容。 */
+.admin-section-solo > .admin-summary { cursor: default; padding-left: 12px; }
+.admin-section-solo > .admin-summary::before { content: none; }
 .admin-summary-title { flex: 1; font-size: 15px; font-weight: 600; }
+.admin-list-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 14px; padding-bottom: 6px; border-bottom: 1px solid #f0f0f0; font-size: 13px; }
+.admin-list-head strong { font-weight: 600; }
+.admin-list-head .muted { font-size: 11px; color: #999999; }
 .admin-section-body { padding: 0 12px 14px; }
 .admin-toolbar { display: flex; justify-content: flex-end; margin-bottom: 2px; }
 .admin-section { position: relative; }

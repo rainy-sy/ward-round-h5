@@ -165,7 +165,7 @@
       status.textContent = '正在创建备份…';
       run(() => app.store.createBackup(), () => {
         app.toast('备份已创建');
-        app.go('settings', { section: 'system' });
+        app.go('settings', { section: 'system', panel: 'data' });
       });
     };
     importForm.onsubmit = event => {

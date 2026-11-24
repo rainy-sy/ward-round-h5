@@ -163,11 +163,13 @@ async function run() {
     assert.equal(await evaluate('new Set(Array.from(document.querySelectorAll(".module-grid > button"), item => item.offsetTop)).size'), 1);
     await screenshot(currentScreenshot);
     await route('settings');
-    await until(() => evaluate('document.querySelectorAll(".settings-tabs button").length === 4 && !!document.querySelector("[data-admin-section=departments]:not([hidden])")'), 'Settings tabs or department panel missing');
-    checks.push('Four settings tabs with departments open by default');
+    await until(() => evaluate('document.querySelectorAll(".settings-tabs button").length === 5 && !!document.querySelector("[data-admin-section=departments]:not([hidden])")'), 'Settings tabs or department panel missing');
+    checks.push('Five settings tabs with departments open by default');
     await mobile('Admin settings');
     await click('document.querySelector("[data-action=settings-tab][data-value=system]")');
-    await until(() => evaluate('!!document.querySelector("[data-reminder-extension] form") && !!document.querySelector("[data-backup-extension] button")'), 'System tools did not open');
+    await until(() => evaluate('!!document.querySelector("[data-settings-panel=accounts] form[data-form=user]")'), 'System accounts panel did not open');
+    await click('document.querySelector("[data-action=settings-panel][data-value=reminders]")');
+    await until(() => evaluate('!!document.querySelector("[data-reminder-extension] form")'), 'System reminder panel did not open');
 
     const scheduler = await evaluate('fetch("/api/state").then(response=>response.json()).then(state=>state.reminderScheduler)');
     assert.equal(scheduler.enabled, true);
@@ -178,7 +180,7 @@ async function run() {
     await until(() => evaluate('fetch("/api/state").then(response=>response.json()).then(state=>'
       + 'state.notificationJobs.some(job=>job.type==="teaching"&&job.deptId==="medicine"&&job.status==="pending"))'),
     'Automatic check did not generate an unsent reminder');
-    await route('settings?section=system&qa=automatic-reminders');
+    await route('settings?section=system&panel=reminders&qa=automatic-reminders');
     await until(() => evaluate('document.querySelector("[data-reminder-extension]")?.textContent.includes("待接入钉钉")'),
       'Reminder queue status missing');
     const reminderText = await evaluate('document.querySelector("[data-reminder-extension]").textContent');
@@ -214,7 +216,7 @@ async function run() {
     assert.ok(department);
     // 教师名录已改为由账号派生（commit 2279933），不再有独立教师编辑表单。
     // 通过「账号管理」新增科室人员，断言教师名录自动出现该教师。
-    await route('settings?section=system');
+    await route('settings?section=system&panel=accounts');
     await until(() => evaluate('!!document.querySelector("form[data-form=user]")'), 'Account settings did not open');
     const teacherPassword = randomBytes(20).toString('base64url');
     await fill('form[data-form="user"]', {
@@ -283,7 +285,7 @@ async function run() {
     assert.equal(await taskFormValue('type'), 'teaching');
     assert.equal(await taskFormValue('repeat'), 'biweekly');
     checks.push('Unified composer previews and saves the real biweekly teaching schedule, and weekday shortcut prefills it');
-    await route('settings?section=system');
+    await route('settings?section=system&panel=data');
     await until(() => evaluate('!!document.querySelector("[data-backup-extension] button")'), 'Backup tools did not open');
     await evaluate('document.querySelector("[data-backup-extension]").scrollIntoView({block:"start"})');
     await click('Array.from(document.querySelector("[data-backup-extension]").querySelectorAll("button")).find(button=>button.textContent==="创建备份")');

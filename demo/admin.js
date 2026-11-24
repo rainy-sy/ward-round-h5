@@ -125,7 +125,7 @@
         await operation();
         if (!alive()) return;
         app.toast(message);
-        app.go('settings', { section: settingsSection, adminSection });
+        app.go('settings', { section: settingsSection, panel: params?.panel, adminSection });
       } catch (cause) {
         if (!alive() || app.handleError(cause)) return;
         error.textContent = cause.message || '保存失败，请重试。';
@@ -139,11 +139,16 @@
 
     function section(title, count, key) {
       const details = element('details', 'card admin-section');
+      // 每个区块归属到「一级分区 + 二级面板」，切页时只显示属于当前页的区块。
       const sectionByKey = { departments: 'departments', teachers: 'teachers',
-        activityTypes: 'activity', activityPlans: 'goals', temporaryTasks: 'temporary', applications: 'system' };
+        activityTypes: 'activity', activityPlans: 'goals', temporaryTasks: 'temporary',
+        applications: 'system', integrations: 'system' };
+      const panelByKey = { applications: 'apps', integrations: 'apps' };
+      const owned = sectionByKey[key] === settingsSection
+        && (!panelByKey[key] || panelByKey[key] === params?.panel);
       details.dataset.adminSection = key;
-      details.hidden = sectionByKey[key] !== settingsSection;
-      details.open = !details.hidden && (params?.adminSection === key || key !== 'applications');
+      details.hidden = !owned;
+      details.open = owned && (params?.adminSection === key || key !== 'applications');
       const summary = element('summary', 'admin-summary');
       summary.append(element('span', 'admin-summary-title', title));
       summary.append(element('span', 'pill gray', count));
@@ -162,6 +167,16 @@
 
     function emptyList(list, text) {
       if (!list.childElementCount) list.append(element('p', 'empty', text));
+    }
+
+    // 当前面板只有一两个区块时没有折叠必要，直接展开并去掉箭头。
+    function settleSections() {
+      const visible = Array.from(root.querySelectorAll('.admin-section')).filter(node => !node.hidden);
+      if (!visible.length || visible.length > 2) return;
+      for (const node of visible) {
+        node.classList.add('admin-section-solo');
+        node.open = true;
+      }
     }
 
     function editorSection(title, items, key, setup, method) {
@@ -251,9 +266,6 @@
     if (temporary) {
       const tasks = state.tasks.filter(task => task.source === 'temporary').sort((a, b) => b.date.localeCompare(a.date));
       const part = section('临时任务', tasks.length + ' 项', 'temporaryTasks');
-      const toolbar = element('div', 'admin-toolbar');
-      const add = button('＋ 新建任务', 'primary');
-      toolbar.append(add);
 
       const form = element('form', 'stack admin-form');
       const heading = element('h3');
@@ -281,8 +293,8 @@
       form.append(heading, fields, error, actions);
       form.hidden = true;
       const list = element('div', 'admin-list');
-      part.body.append(element('p', 'muted', '发布后，负责科室有权限的人员可从工作台查看任务并上报。'),
-        toolbar, form, list);
+      part.body.append(element('p', 'muted', '发布后，负责科室有权限的人员可从工作台查看任务并上报。新建入口在页面顶部，这里只做查看与撤销。'),
+        form, list);
 
       let editing;
       function openTask(item) {
@@ -298,15 +310,11 @@
         note.value = item?.note || '';
         error.hidden = true;
         form.hidden = false;
-        add.hidden = true;
         department.focus({ preventScroll: true });
         form.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
       }
-      add.onclick = () => openTask();
       cancel.onclick = () => {
         form.hidden = true;
-        add.hidden = false;
-        add.focus();
       };
       form.onsubmit = event => {
         event.preventDefault();
@@ -360,6 +368,7 @@
         list.append(row);
       }
       emptyList(list, '还没有临时任务。');
+      settleSections();
       return () => { disposed = true; };
     }
 
@@ -396,10 +405,11 @@
           description: item => item.from + ' 至 ' + item.to + ' · ' + (Number(item.target) === 0 ? '本期无要求' : '目标 ' + item.target + ' 次')
         };
       }, value => app.store.saveActivityPlan(value));
+      settleSections();
       return () => { disposed = true; };
     }
 
-    editorSection('科室管理', departments, 'departments', fields => {
+    editorSection('科室', departments, 'departments', fields => {
       const name = input('name');
       fields.append(field('科室名称', name));
       return {
@@ -410,16 +420,16 @@
       };
     }, value => app.store.saveDepartment(value));
 
-    // 教师名录已改为账号的派生视图：新增/改名/调科/停用统一在「账号管理」完成，
+    // 教师名录已改为账号的派生视图：新增/改名/调科/停用统一在「系统 › 账号」完成，
     // 这里只展示结果，避免两个入口各自写入导致名单再次分叉。
-    const teacherPanel = section('带教教师（由账号同步）', teachers.length + ' 人', 'teachers');
+    const teacherPanel = section('教师名录', teachers.length + ' 人', 'teachers');
     teacherPanel.body.append(element('p', 'muted',
-      '教师名单随科室人员账号同步。'));
-    const account = button('管理教师账号');
-    account.onclick = () => app.go('settings', { section: 'system' });
+      '教师名单由「系统 › 账号」里的科室人员账号自动生成，新增、调科、停用都在账号里完成。'));
+    const account = button('去账号管理');
+    account.onclick = () => app.go('settings', { section: 'system', panel: 'accounts' });
     teacherPanel.body.append(account);
     if (!teachers.length) {
-      teacherPanel.body.append(element('p', 'empty', '暂无带教教师，请先在账号管理中新增科室人员账号。'));
+      teacherPanel.body.append(element('p', 'empty', '暂无带教教师，请先在账号管理里新增科室人员账号。'));
     }
     for (const teacher of teachers) {
       const row = element('div', 'admin-item');
@@ -432,7 +442,7 @@
       teacherPanel.body.append(row);
     }
 
-    editorSection('活动类型管理', activityTypes, 'activityTypes', fields => {
+    editorSection('活动类型', activityTypes, 'activityTypes', fields => {
       const name = input('name');
       fields.append(field('活动类型名称', name));
       return {
@@ -443,7 +453,7 @@
       };
     }, value => app.store.saveActivityType(value));
 
-    const applicationSection = section('应用配置', '4 个应用', 'applications');
+    const applicationSection = section('应用开关', '4 个应用', 'applications');
     for (const [id, defaultName] of Object.entries(applicationNames)) {
       const application = (state.applications || []).find(item => item.id === id)
         || { id, name: defaultName, enabled: true, allowedRoles: ['admin', 'staff'] };
@@ -492,7 +502,10 @@
       applicationSection.body.append(form);
     }
 
-    if (app.remote) renderIntegrations(root, app, alive);
+    // 外部服务属于「系统 › 应用与接入」，只在该面板渲染，避免串到科室/教师等页面。
+    if (app.remote && settingsSection === 'system' && params?.panel === 'apps') renderIntegrations(root, app, alive);
+
+    settleSections();
 
     return () => { disposed = true; };
   }

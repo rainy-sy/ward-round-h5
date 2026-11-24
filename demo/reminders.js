@@ -160,7 +160,7 @@
         const result = await operation();
         if (!alive()) return;
         app.toast(typeof message === 'function' ? message(result) : message);
-        app.go('settings', { section: 'system' });
+        app.go('settings', { section: 'system', panel: 'reminders' });
       } catch (failure) {
         if (!alive() || app.handleError?.(failure)) return;
         error.textContent = failure.message || '提醒配置保存失败，请重试。';
