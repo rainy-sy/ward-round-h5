@@ -156,7 +156,6 @@
       type ? `<span class="pill violet">${app.escape(type.name)}</span>` : ''
     ].filter(Boolean).join('');
     const summary = (record.memo?.text || record.memo?.transcript || '').trim().replace(/\s+/g, ' ');
-    const aiLabel = app.aiSummaryReady?.() ? '✨ AI总结' : '✨ 总结';
     return `<button type="button" class="record-card" data-action="record" data-value="${app.escape(record.id)}">
       <span class="rc-head"><span class="rc-dept">${nameOf(state.departments, record.deptId)}${tags}</span>
       <span class="rc-status">已完成</span></span>
@@ -166,7 +165,7 @@
         <span class="ri-label">上报人</span><span class="ri-value">${nameOf(state.users, record.userId, '未知')}</span>
       </span>
       <span class="rc-topic">主题：${app.escape(record.topic || '未填写')}</span>
-      ${summary ? `<span class="rc-ai"><span class="ai-label">${aiLabel}</span><span class="ai-text">${app.escape(summary.slice(0, 160))}</span></span>` : ''}
+      ${summary ? `<span class="rc-ai"><span class="ai-label">✨ AI总结</span><span class="ai-text">${app.escape(summary.slice(0, 160))}</span></span>` : ''}
     </button>`;
   }
 
