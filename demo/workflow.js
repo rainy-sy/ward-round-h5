@@ -12,6 +12,7 @@
     return '<header class="page-head flow-heading">'
       + '<button type="button" class="btn secondary" data-back>‹ ' + (section ? app.escape(section) : '工作台') + '</button>'
       + '<h1>' + app.escape(title) + '</h1>'
+      + '<span class="head-more" aria-hidden="true">⋯</span>'
       + (description ? '<p>' + app.escape(description) + '</p>' : '') + '</header>';
   }
 
@@ -661,7 +662,7 @@
     totals.fullRate = totals.total ? totals.done / totals.total : -1;
     totals.expiredRate = totals.ended ? totals.endedDone / totals.ended : -1;
     totals.planRate = totals.planTarget ? totals.planDone / totals.planTarget : -1;
-    const lead = taskMetrics ? ['整周期完成进度', statisticValue(totals, 'fullRate')]
+    const lead = taskMetrics ? ['总体完成率', statisticValue(totals, 'fullRate')]
       : temporaryMetrics && totals.planTarget ? ['活动目标进度', totals.planDone + ' / ' + totals.planTarget]
         : ['有效记录数', totals.count];
     const participation = ['参与科室', scoped.filter(row => row.count).length];
@@ -726,8 +727,9 @@
       + '<p class="flow-error" role="alert" hidden></p></form></div>'
       + '<section class="card stats-overview"><div class="stats-lead"><strong>' + lead[1] + '</strong><h2>' + lead[0] + '</h2></div>'
       + statisticMetrics(metrics) + '</section>'
-      + '<section class="card stats-departments"><div class="card-head"><h2>科室明细</h2>'
-      + (filterSummary ? '<span class="muted stats-scope">' + app.escape(filterSummary) + '</span>' : '') + '</div>'
+      + '<section class="card stats-departments"><div class="card-head"><h2>科室查房数据明细</h2>'
+      + (filterSummary ? '<span class="muted stats-scope">' + app.escape(filterSummary) + '</span>' : '')
+      + '<span class="table-hint">点击表头排序</span></div>'
       + table(primaryColumns) + '</section>'
       + (temporaryMetrics ? '<section class="card stats-temporary" data-temporary-statistics><div class="card-head"><h2>临时任务完成</h2>'
         + '<strong>' + totals.done + ' / ' + totals.total + '</strong></div>'

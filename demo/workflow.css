@@ -5,6 +5,8 @@
 
 .flow-heading h1 { margin-top: 8px; }
 .flow-heading p { margin: 0; }
+.head-more { position: absolute; top: 8px; right: 2px; font-size: 22px; line-height: 1; color: var(--ink); letter-spacing: 1px; }
+.flow-heading { position: relative; }
 
 #memo-form { gap: 14px; }
 #memo-form .field { margin-top: 10px; }

@@ -78,6 +78,14 @@
     return `${Number(date.slice(5, 7))}月${Number(date.slice(8, 10))}日`;
   }
 
+  function weekNumber(date) {
+    const target = new Date(date + 'T12:00:00Z');
+    const day = target.getUTCDay() || 7;
+    target.setUTCDate(target.getUTCDate() + 4 - day);
+    const yearStart = new Date(Date.UTC(target.getUTCFullYear(), 0, 1));
+    return Math.ceil((((target - yearStart) / 86400000) + 1) / 7);
+  }
+
   function businessDate(date) {
     return `${shortDate(date)} · 周${weekdays[new Date(date + 'T12:00:00Z').getUTCDay()]}`;
   }
@@ -119,6 +127,9 @@
       ? '<span class="pill blue">非教学日完成</span>'
       : record.unscheduled ? '<span class="pill amber">非查房日完成</span>'
         : type ? `<span class="pill violet">${app.escape(type.name)}</span>` : '';
+    const actor = currentApp.actor();
+    const ownDept = actor && (actor.deptId === record.deptId || actor.deptIds?.includes(record.deptId));
+    const ownLabel = ownDept ? '<span class="pill blue own-dept">我的科室</span>' : '';
     const detail = [
       nameOf(state.departments, record.deptId),
       app.escape(RoundStore.recordTeacherName(state, record) || '教师未填'),
@@ -129,7 +140,7 @@
       <span class="record-link-body"><strong>${app.escape(record.topic || '查房记录')}</strong>
       <span class="record-link-detail">${detail}</span></span>
       ${record.memo?.text || record.memo?.transcript ? `<span class="muted">${app.escape((record.memo.text || record.memo.transcript).slice(0, 100))}</span>` : ''}
-      ${classification}${icon('right', 16)}
+      ${ownLabel}${classification}${icon('right', 16)}
     </button>`;
   }
 
@@ -201,8 +212,8 @@
     const scope = actor?.role === 'admin' ? '全院数据与排班管理' : `${nameOf(state.departments, actor?.deptId)}上报与记录`;
     return `<div class="home-layout">
       <section class="workbench-hero">
-        <h1>教学查房工作台</h1>
-        <p>${scope}</p>
+        <h1>XX医院</h1>
+        <p>教学查房管理分组 · ${scope}</p>
       </section>
       <section class="card modules-card">
         <div class="card-head"><h2>教学查房管理</h2></div>
@@ -295,9 +306,10 @@
   }
 
   function calendarFilters(state, deptId, choices = {}) {
+    const labels = choices.labels || {};
     return `<section class="card calendar-filters">
-      <label><span>科室</span><select data-filter="deptId" aria-label="筛选科室">${optionList(state.departments, deptId, '全部科室')}</select></label>
-      ${choices.teachers ? `<label><span>记录教师</span><select data-filter="teacherId" aria-label="筛选记录教师">${optionList(choices.teachers, choices.teacher, '全部教师')}</select></label>` : ''}
+      <label><span>${labels.dept || '科室'}</span><select data-filter="deptId" aria-label="筛选科室">${optionList(state.departments, deptId, '全部科室')}</select></label>
+      ${choices.teachers ? `<label><span>${labels.teacher || '记录教师'}</span><select data-filter="teacherId" aria-label="筛选记录教师">${optionList(choices.teachers, choices.teacher, '全部教师')}</select></label>` : ''}
       ${choices.showTypes ? `<label><span>活动类型</span><select data-filter="activityTypeId" aria-label="筛选活动类型">${optionList(state.activityTypes, choices.activityType, '全部类型')}</select></label>` : ''}
       ${choices.bedside ? `<div class="calendar-view-picker day-status" role="group" aria-label="日历视图">
         <button type="button" data-action="calendar-view" data-value="month" aria-pressed="${!choices.showWeek}">月历</button>
@@ -408,8 +420,9 @@
       </div>`;
     return `<div class="calendar-page">${calendarHead(app.escape(app.label(view)), button('‹ 工作台', 'navigate', 'home', 'quiet'),
       button('数据统计', 'stats', view, 'quiet'))}
-      ${calendarFilters(state, department, { teachers, teacher, date: selected, bedside: weekly, showWeek })}
-      ${weekly ? `<p class="calendar-period-note">统计周期 ${shortDate(start)} – ${shortDate(end)} · 每科室每周一次</p>` : ''}
+      ${calendarFilters(state, department, { teachers, teacher, date: selected, bedside: weekly, showWeek,
+        ...(weekly ? {} : { labels: { dept: '查房科室', teacher: '查房教师' } }) })}
+      ${weekly ? `<p class="calendar-period-note">当前统计周期：第 ${weekNumber(start)} 周（${shortDate(start)} - ${shortDate(end)}）· 每科室每周一次</p>` : ''}
       ${metrics}
       ${!weekly && teacher ? '<p class="calendar-period-note">教师筛选只影响记录，排班按科室统计</p>' : ''}
       <section class="card calendar-card">${calendar(selected, today, state, records, tasks, showWeek)}
@@ -419,7 +432,7 @@
         ${scopedTasks.length ? scopedTasks.map(task => taskRow(task, state, true)).join('') : empty('所选周暂无带教任务。')}
         </div></section>` : `<div class="calendar-overview-actions">${button(`查看${shortDate(selected)}任务`, 'date', selected)}${extraAction}</div>`}
       ${unscheduled}
-      <section class="card history-card">${recordsSection(weekly ? '所选周带教记录' : '本月查房记录', state, scopedRecords)}</section></div>`;
+      <section class="card history-card">${recordsSection(weekly ? '本周带教记录' : '近期查房记录', state, scopedRecords)}</section></div>`;
   }
 
   function historyRange(params, date, todayOnly) {
@@ -465,7 +478,7 @@
       button('数据统计', 'stats', view, 'quiet'))}
       ${calendarFilters(state, department, { showTypes: isOther, activityType, date: selected })}
       <div class="kpi-grid">
-        ${isTodayMonth ? kpi('今日记录', monthly.filter(record => record.date === today).length, 'blue') : ''}
+        ${isTodayMonth ? kpi('今日提交', monthly.filter(record => record.date === today).length, 'blue') : ''}
         ${kpi(isOther ? '本月活动' : '本月累计', monthly.length, 'green')}
         ${kpi('参与科室', new Set(monthly.map(record => record.deptId)).size, 'slate')}
       </div>

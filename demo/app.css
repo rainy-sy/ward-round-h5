@@ -5,9 +5,9 @@
   background: #e7edf6;
   --ink: #18273c;
   --muted: #57677e;
-  --blue: #1469e8;
-  --blue-deep: #145cc3;
-  --blue-soft: #edf5ff;
+  --blue: #1677ff;
+  --blue-deep: #0958d9;
+  --blue-soft: #e6f4ff;
   --line: #e3eaf3;
   --surface: #fff;
   --green: #137557;
@@ -111,6 +111,7 @@ svg { vertical-align: middle; flex-shrink: 0; }
 .card-head h2 { display: flex; align-items: center; gap: 7px; }
 .card-head h2 svg { color: var(--blue); }
 .card-head p { color: var(--muted); font-size: 13px; margin-top: 3px; }
+.table-hint { font-size: 12px; color: var(--muted); }
 .btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 40px; padding: 7px 13px; border: 1px solid transparent; border-radius: 9px; font-weight: 650; text-decoration: none; white-space: nowrap; }
 .btn.primary { background: var(--blue); color: white; }
 .btn.primary:hover { background: #1158c8; }
