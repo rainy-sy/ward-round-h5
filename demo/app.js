@@ -43,6 +43,7 @@
     today: () => RoundStore.today(remote && store?.read()?.asOf ? new Date(store.read().asOf) : new Date()),
     label: type => store?.read()?.applications?.find(item => item.id === type)?.name || labels[type] || '教学活动',
     statusLabel: status => statusLabels[status] || status,
+    aiSummaryReady: () => integrationState?.summarize?.mode === 'ai',
     fmtDate(iso) {
       if (!/^\d{4}-\d{2}-\d{2}$/.test(iso || '')) return '—';
       return Number(iso.slice(5, 7)) + '月' + Number(iso.slice(8)) + '日';

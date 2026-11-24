@@ -144,6 +144,32 @@
     </button>`;
   }
 
+  function recordCard(record, state, showDate = true) {
+    const app = currentApp;
+    const actor = app.actor();
+    const ownDept = actor && (actor.deptId === record.deptId || actor.deptIds?.includes(record.deptId));
+    const type = state.activityTypes.find(item => item.id === record.activityTypeId);
+    const tags = [
+      ownDept ? '<span class="pill blue own-dept">我的科室</span>' : '',
+      record.type === 'non-teaching' ? '<span class="pill blue">非教学日</span>' : '',
+      record.unscheduled ? '<span class="pill amber">非查房日</span>' : '',
+      type ? `<span class="pill violet">${app.escape(type.name)}</span>` : ''
+    ].filter(Boolean).join('');
+    const summary = (record.memo?.text || record.memo?.transcript || '').trim().replace(/\s+/g, ' ');
+    const aiLabel = app.aiSummaryReady?.() ? '✨ AI总结' : '✨ 总结';
+    return `<button type="button" class="record-card" data-action="record" data-value="${app.escape(record.id)}">
+      <span class="rc-head"><span class="rc-dept">${nameOf(state.departments, record.deptId)}${tags}</span>
+      <span class="rc-status">已完成</span></span>
+      <span class="rc-info">
+        <span class="ri-label">带教教师</span><span class="ri-value">${app.escape(RoundStore.recordTeacherName(state, record) || '未填写')}</span>
+        ${showDate ? `<span class="ri-label">查房日期</span><span class="ri-value">${app.escape(record.date)}</span>` : ''}
+        <span class="ri-label">上报人</span><span class="ri-value">${nameOf(state.users, record.userId, '未知')}</span>
+      </span>
+      <span class="rc-topic">主题：${app.escape(record.topic || '未填写')}</span>
+      ${summary ? `<span class="rc-ai"><span class="ai-label">${aiLabel}</span><span class="ai-text">${app.escape(summary.slice(0, 160))}</span></span>` : ''}
+    </button>`;
+  }
+
   function taskRecords(task, records) {
     return records.filter(record => !record.voidedAt && (record.taskId === task.id ||
       (task.type === 'bedside' && record.type === task.type && record.deptId === task.deptId &&
@@ -328,8 +354,8 @@
   function recordsSection(title, state, records, showDate = true) {
     const ordered = [...records].sort((first, second) => second.date.localeCompare(first.date) || second.submittedAt.localeCompare(first.submittedAt));
     return `<div class="card-head calendar-record-heading">
-      <h2>${title}</h2><span class="pill blue">${ordered.length} 条</span></div>
-      <div class="task-list">${ordered.length ? ordered.map(record => recordRow(record, state, showDate)).join('')
+      <h2>${title}</h2><span class="record-hint">仅已完成 · 时间倒序</span></div>
+      <div class="record-cards">${ordered.length ? ordered.map(record => recordCard(record, state, showDate)).join('')
         : empty('暂无符合条件的有效记录。')}</div>`;
   }
 

@@ -259,6 +259,21 @@ svg { vertical-align: middle; flex-shrink: 0; }
 .record-link-body strong { overflow-wrap: anywhere; font-size: 14px; }
 .record-link-detail { font-size: 12px; color: var(--muted); }
 .history-card > .record-link + .record-link { margin-top: 8px; }
+.record-cards { display: grid; gap: 10px; }
+.record-card { display: block; width: 100%; padding: 14px 14px 14px 12px; border: 1px solid var(--line); border-left: 4px solid #52c41a; border-radius: 12px; background: var(--surface); color: var(--ink); font: inherit; text-align: left; cursor: pointer; }
+.record-card:hover { background: #fbfdff; border-color: #bcd0e6; }
+.record-card:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
+.rc-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; }
+.rc-dept { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; font-size: 15px; font-weight: 700; }
+.rc-status { flex: none; font-size: 12px; font-weight: 700; color: #389e0d; }
+.rc-info { display: grid; grid-template-columns: 66px minmax(0, 1fr); gap: 6px 10px; font-size: 13px; }
+.rc-info .ri-label { color: var(--muted); font-weight: 650; }
+.rc-info .ri-value { color: var(--ink); overflow-wrap: anywhere; }
+.rc-topic { display: block; margin-top: 10px; padding-top: 10px; border-top: 1px dashed var(--line); font-size: 13px; overflow-wrap: anywhere; }
+.rc-ai { display: block; margin-top: 10px; padding: 10px; border-radius: 8px; background: #f6f8fb; font-size: 12px; line-height: 1.65; color: var(--muted); }
+.rc-ai .ai-label { display: block; margin-bottom: 4px; font-size: 11px; font-weight: 700; color: var(--blue); }
+.rc-ai .ai-text { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.record-hint { font-size: 12px; color: var(--muted); }
 .filters { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; }
 .filters:empty { display: none; }
 
