@@ -399,7 +399,7 @@
     const actor = currentApp.actor();
     const ownTask = state.tasks.some(task => task.type === 'teaching' && task.deptId === actor?.deptId
       && task.date === date && task.active !== false && !task.cancelledAt);
-    if (actor?.role !== 'staff' || date > today || ownTask) return '';
+    if (!['staff', 'admin'].includes(actor?.role) || date > today || ownTask) return '';
     return `<section class="card calendar-note"><span>当天没有本科室排班。新建记录计入查房记录数。</span>
       ${button('无排班新建', 'unscheduled-report', date, 'primary')}</section>`;
   }
@@ -453,7 +453,7 @@
     const overdue = statuses.filter(status => status === 'overdue').length;
     const remaining = scopedTasks.length - completed - overdue;
     const rate = scopedTasks.length ? `${Math.round(completed / scopedTasks.length * 100)}%` : '—';
-    const extraAction = !weekly && app.actor()?.role === 'staff' ? button('新建非教学日查房', 'new-report', 'non-teaching') : '';
+    const extraAction = !weekly && ['staff', 'admin'].includes(app.actor()?.role) ? button('新建非教学日查房', 'new-report', 'non-teaching') : '';
     const metrics = `<div class="kpi-grid">
       ${kpi(weekly ? '应完成科室' : '总共应查', scopedTasks.length, 'blue')}
       ${kpi('已完成', completed, 'green')}
@@ -499,7 +499,7 @@
     const tasks = isOther ? state.tasks.filter(task => task.type === view && task.source === 'temporary' && !task.cancelledAt
       && (!department || task.deptId === department) && (!activityType || task.activityTypeId === activityType)) : [];
     const newLabel = isOther ? '新建教学活动记录' : '新建查房记录';
-    const canReport = actor?.role === 'staff' && (actor.deptId || actor.deptIds?.length);
+    const canReport = ['staff', 'admin'].includes(actor?.role) && (actor.deptId || actor.deptIds?.length);
     if (params.day === '1') {
       const selectedTasks = tasks.filter(task => task.date === selected);
       const taskIds = new Set(selectedTasks.map(task => task.id));

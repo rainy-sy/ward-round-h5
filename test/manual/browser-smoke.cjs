@@ -672,6 +672,16 @@ async function run() {
     await mobile('Temporary task statistics');
     checks.push('Admin publishes a department task, another staff member reports, and both task and goal progress advance');
 
+    await route('non-teaching');
+    await until(() => evaluate('!!' + select('.calendar-primary .btn')), 'Admin cannot see the non-teaching entry');
+    await click(select('.calendar-primary .btn'));
+    await until(() => evaluate('!!' + select('#ward-report-form [name=deptId]')), 'Admin report form has no department selector');
+    assert.ok(await evaluate('document.querySelector("#ward-report-form [name=deptId]").options.length >= 2'), 'Admin form should list departments');
+    assert.equal(await evaluate('document.querySelector("#ward-report-form [name=teacherId]").tagName'), 'SELECT');
+    await mobile('Admin delegated report form');
+    await click(select('.report-heading [data-back]'));
+    checks.push('Admin can open the non-teaching report form and pick a department');
+
     for (const event of connection.events) {
       if (event.method === 'Runtime.exceptionThrown') consoleErrors.push(event.params.exceptionDetails.exception?.description || event.params.exceptionDetails.text);
       if (event.method === 'Runtime.consoleAPICalled' && event.params.type === 'error') {

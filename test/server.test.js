@@ -278,3 +278,38 @@ test('钉钉绑定映射可用，未绑定身份被拒绝登录', async t => {
   const after = await (await admin.request('GET', '/api/integrations/dingtalk/bindings')).json();
   assert.equal(after.bindings.length, 0);
 });
+
+test('教务管理员可以代科室新建记录，跨科室仍被拒绝', async t => {
+  const { server } = await setup(t);
+  const admin = client(server);
+  const staff = client(server);
+  await admin.login('admin');
+  await staff.login('teacher1');
+
+  const missingDept = await admin.request('POST', '/api/records', {
+    type: 'non-teaching', date: '2026-11-18', teacherId: 'teacher1',
+    topic: '教务代报缺科室', requestId: 'admin-report-missing-dept'
+  });
+  assert.equal(missingDept.status, 400);
+
+  const created = await admin.request('POST', '/api/records', {
+    type: 'non-teaching', date: '2026-11-18', deptId: 'medicine', teacherId: 'teacher1',
+    topic: '教务代科室上报', requestId: 'admin-report-ok'
+  });
+  assert.equal(created.status, 200);
+  const record = await created.json();
+  assert.equal(record.deptId, 'medicine');
+  assert.equal(record.userId, 'admin');
+
+  const wrongTeacher = await admin.request('POST', '/api/records', {
+    type: 'non-teaching', date: '2026-11-18', deptId: 'medicine', teacherId: 'teacher2',
+    topic: '跨科室教师', requestId: 'admin-report-cross-teacher'
+  });
+  assert.equal(wrongTeacher.status, 400);
+
+  const staffCross = await staff.request('POST', '/api/records', {
+    type: 'non-teaching', date: '2026-11-18', deptId: 'surgery', teacherId: 'teacher2',
+    topic: '科室人员越权', requestId: 'staff-cross-dept'
+  });
+  assert.equal(staffCross.status, 403);
+});

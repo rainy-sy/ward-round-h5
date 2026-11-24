@@ -788,39 +788,41 @@ function createData({ databasePath, passwords, clock = () => new Date(), lateGra
       return transaction(() => {
         const snapshot = store.read();
         const user = userFor(actor, snapshot);
-        if (user.role !== 'staff') fail(403, '请使用科室人员账号上报。');
         const fields = recordObject(input);
-        if ((fields.deptId !== undefined && fields.deptId !== user.deptId)
-            || (fields.userId !== undefined && fields.userId !== user.id)) {
+        // 教务管理员可以代科室新建记录：必须显式指定上报科室，上报人仍记为本人。
+        const delegated = user.role === 'admin';
+        if (!delegated && user.role !== 'staff') fail(403, '请使用科室人员账号上报。');
+        if (fields.userId !== undefined && fields.userId !== user.id) fail(403, '不能为其他上报人提交记录。');
+        if (!delegated && fields.deptId !== undefined && fields.deptId !== user.deptId) {
           fail(403, '不能为其他上报人或科室提交记录。');
         }
         const { type, taskId, date, teacherId, topic, activityTypeId, participants, notes, requestId, unscheduled } = fields;
+        const task = taskId ? snapshot.tasks.find((item) => item.id === taskId) : null;
+        if (taskId && !task) fail(404, '找不到这条上报任务。');
+        const deptId = delegated ? task?.deptId || fields.deptId : user.deptId;
+        if (delegated && (typeof deptId !== 'string' || !deptId.trim())) fail(400, '请选择上报科室。');
         requireApplication(user, type);
         if (unscheduled !== undefined && typeof unscheduled !== 'boolean') fail(400, '无排班标记格式不正确。');
-        if (taskId) {
-          const task = snapshot.tasks.find((item) => item.id === taskId);
-          if (!task) fail(404, '找不到这条上报任务。');
-          if (task.deptId !== user.deptId) fail(403, '当前科室不能上报这项任务。');
-        }
+        if (task && task.deptId !== deptId) fail(403, '当前科室不能上报这项任务。');
         if (requestId !== undefined && (typeof requestId !== 'string' || requestId.length > 128)) {
           fail(400, '上报请求编号格式不正确。');
         }
         const inputRecord = {
           type, taskId, date, teacherId, topic, activityTypeId, participants, notes, requestId, memo: fields.memo,
           unscheduled: unscheduled === true,
-          userId: user.id, deptId: user.deptId, attachments: []
+          userId: user.id, deptId, attachments: []
         };
         const previous = requestId?.trim()
           && snapshot.records.some((item) => item.requestId === requestId.trim() && item.userId === user.id);
         if (previous) return applyStore(() => store.submit(inputRecord));
 
-        if (!snapshot.departments.some(item => item.id === user.deptId && item.active !== false)) fail(403, '当前科室已停用。');
-        if (!snapshot.teachers.some(item => item.id === teacherId && item.deptId === user.deptId && item.active !== false)) fail(400, '请选择启用的带教教师。');
+        if (!snapshot.departments.some(item => item.id === deptId && item.active !== false)) fail(400, '请选择启用的上报科室。');
+        if (!snapshot.teachers.some(item => item.id === teacherId && item.deptId === deptId && item.active !== false)) fail(400, '请选择启用的带教教师。');
         if (type === 'other' && !snapshot.activityTypes.some(item => item.id === activityTypeId && item.active !== false)) fail(400, '请选择启用的活动类型。');
 
         inputRecord.attachments = canonicalAttachments(fields.attachments ?? [], user, resolveAttachments, { state: snapshot });
         const grant = taskId ? grantRows().find((item) => (
-          item.taskId === taskId && item.deptId === user.deptId && !item.usedAt && Date.parse(item.expiresAt) > time()
+          item.taskId === taskId && item.deptId === deptId && !item.usedAt && Date.parse(item.expiresAt) > time()
         )) : null;
         const saved = applyStore(() => store.submit(inputRecord, {
           allowLate: Boolean(grant), lateExpiresAt: grant?.expiresAt

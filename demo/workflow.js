@@ -70,12 +70,13 @@
     if (!types.includes(type) || (params.taskId && !task)) {
       return block(host, app, '找不到上报任务', '请从对应的业务入口重新打开。');
     }
-    if (actor.role !== 'staff') {
+    if (actor.role !== 'staff' && actor.role !== 'admin') {
       return block(host, app, '请使用科室人员身份', app.remote
         ? '请用任务所在科室的账号登录后上报。'
         : '用顶部身份选择器切换为任务所在科室的人员，然后从工作台进入上报。', type);
     }
-    if (task && task.deptId !== actor.deptId) {
+    const isAdmin = actor.role === 'admin';
+    if (task && task.deptId !== actor.deptId && !isAdmin) {
       return block(host, app, '该任务由对应科室上报', app.remote
         ? '请用对应科室的账号登录后重新打开任务。'
         : '切换为对应科室的演示人员后重新打开任务。', type);
@@ -94,8 +95,20 @@
       }
       return block(host, app, '当前时段无法上报', app.statusLabel(status) + '。请核对任务日期和上报时段。', type);
     }
-    const teachers = state.teachers.filter(teacher => teacher.deptId === actor.deptId && teacher.active !== false);
     const departments = state.departments;
+    const activeDepartments = departments.filter(item => item.active !== false);
+    // 科室人员固定本科室；教务管理员代为上报时可以选科室（任务上报则跟随任务科室）。
+    const deptLocked = Boolean(task) || !isAdmin;
+    const initialDept = deptLocked
+      ? (task?.deptId || actor.deptId)
+      : (activeDepartments.some(item => item.id === params.deptId) ? params.deptId
+        : activeDepartments.find(item => item.id === actor.deptId)?.id || activeDepartments[0]?.id || '');
+    const teachersOf = id => state.teachers.filter(teacher => teacher.deptId === id && teacher.active !== false);
+    const deptValue = () => {
+      const field = host.querySelector('[name="deptId"]');
+      return field && field.tagName === 'SELECT' ? field.value : initialDept;
+    };
+    const teachers = teachersOf(initialDept);
     const today = app.today();
     const bedsideStart = type === 'bedside' ? task?.week || RoundStore.weekStart(today) : '';
     const bedsideEnd = bedsideStart ? RoundStore.addDays(bedsideStart, 6) : '';
@@ -119,7 +132,12 @@
         + '。授权原因 ' + app.escape(grant.reason) + '</p>' : '')
       + '<form id="ward-report-form" class="stack">'
       + '<div class="report-fields field-grid">'
-      + '<label class="card field"><span>科室' + automatic + '</span><input readonly value="' + app.escape(name(departments, actor.deptId)) + '"></label>'
+      + (deptLocked
+        ? '<label class="card field"><span>科室' + automatic + '</span><input readonly value="' + app.escape(name(departments, initialDept)) + '"></label>'
+        : '<label class="card field"><span>科室 <b class="report-required" aria-hidden="true">*</b></span><select name="deptId" required>'
+          + activeDepartments.map(item => '<option value="' + app.escape(item.id) + '"'
+            + (item.id === initialDept ? ' selected' : '') + '>' + app.escape(item.name) + '</option>').join('')
+          + '</select></label>')
       + '<label class="card field"><span>带教教师 <b class="report-required" aria-hidden="true">*</b></span><select name="teacherId" required><option value="">请选择</option>'
       + optionList(app, teachers) + '</select></label>'
       + '<label class="card field"><span>日期' + (fixedDate ? automatic : ' <b class="report-required" aria-hidden="true">*</b>')
@@ -151,6 +169,10 @@
 
     host.querySelector('[data-back]').onclick = back;
     const form = host.querySelector('form');
+    // 管理员改科室后，带教教师候选跟着换，避免出现跨科室的教师。
+    form.elements.deptId?.addEventListener('change', () => {
+      form.elements.teacherId.innerHTML = '<option value="">请选择</option>' + optionList(app, teachersOf(form.elements.deptId.value));
+    });
     if (teachers.some(teacher => teacher.id === params.teacherId)) form.elements.teacherId.value = params.teacherId;
     if (type === 'other' && !temporary && state.activityTypes.some(item => item.id === params.activityTypeId && item.active !== false)) {
       form.elements.activityTypeId.value = params.activityTypeId;
@@ -167,6 +189,7 @@
     const media = RoundMedia.create(form.querySelector('#ward-media'), {
       ...mediaOptions,
       reportLayout: true,
+      deptId: () => deptValue(),
       teacherId: () => form.elements.teacherId.value,
       onChange(next) {
         recording = next.recording;
@@ -174,7 +197,7 @@
         updateButton();
       },
       watermark: () => [
-        name(teachers, form.elements.teacherId.value), when(submittedAt), actor.name
+        name(teachersOf(deptValue()), form.elements.teacherId.value), when(submittedAt), actor.name
       ].join(' · ')
     });
     form.querySelector('.report-record-trigger')?.closest('section')?.after(form.querySelector('.report-memo'));
@@ -219,6 +242,11 @@
         error.hidden = false;
         return;
       }
+      if (isAdmin && !task && !fields.deptId) {
+        error.textContent = '请选择上报科室。';
+        error.hidden = false;
+        return;
+      }
       busy = true;
       updateButton();
       error.hidden = true;
@@ -234,7 +262,8 @@
           ...(temporary ? { date: task.date, activityTypeId: task.activityTypeId } : {}),
           ...(transcript || text ? { memo: { transcript, text, status: 'draft' } } : {}),
           ...(unscheduled ? { unscheduled: true } : {}),
-          ...(!app.remote ? { deptId: actor.deptId, userId: actor.id } : {}),
+          ...(isAdmin ? { deptId: fields.deptId || initialDept, userId: actor.id }
+            : (!app.remote ? { deptId: actor.deptId, userId: actor.id } : {})),
           attachments, requestId
         });
         committed = true;

@@ -520,7 +520,8 @@
           if (destroyed) throw new Error("表单已关闭，附件保存取消。");
           if (!records.length) return [];
           if (remote) {
-            const uploaded = await uploadRemote(records, () => destroyed, { deptId, teacherId, recordId, onProgress: progress => {
+            const uploadDept = typeof deptId === "function" ? deptId() : deptId;
+            const uploaded = await uploadRemote(records, () => destroyed, { deptId: uploadDept, teacherId, recordId, onProgress: progress => {
               if (destroyed) return;
               if (progress.phase === "hashing") feedback.textContent = "正在读取材料…";
               else if (progress.phase === "saving") feedback.textContent = "当前文件已上传，正在等待服务端校验和保存…";
