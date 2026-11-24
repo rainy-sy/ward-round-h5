@@ -83,7 +83,15 @@
       updateRecord: (id, body) => request('/records/' + encodeURIComponent(id), { method: 'PATCH', body }),
       voidRecord: (id, body) => request('/records/' + encodeURIComponent(id) + '/void', { method: 'POST', body }),
       authorizeLate: (id, body) => request('/tasks/' + encodeURIComponent(id) + '/late-authorization', { method: 'POST', body }),
-      updateMemo: (id, body) => request('/records/' + encodeURIComponent(id) + '/memo', { method: 'PATCH', body })
+      updateMemo: (id, body) => request('/records/' + encodeURIComponent(id) + '/memo', { method: 'PATCH', body }),
+      integrationStatus: () => request('/integrations/status'),
+      dingtalkAuthUrl: () => request('/integrations/dingtalk/auth-url'),
+      dingtalkLogin: code => request('/integrations/dingtalk/login', { method: 'POST', body: { code } }),
+      dingtalkBindings: () => request('/integrations/dingtalk/bindings'),
+      saveDingtalkBinding: body => request('/integrations/dingtalk/bindings', { method: 'POST', body }),
+      removeDingtalkBinding: openId => request('/integrations/dingtalk/bindings/' + encodeURIComponent(openId), { method: 'DELETE' }),
+      summarize: (topic, transcript) => request('/integrations/summarize', { method: 'POST', body: { topic, transcript } }),
+      notifyTest: message => request('/integrations/notify-test', { method: 'POST', body: { message } })
     };
   }
 

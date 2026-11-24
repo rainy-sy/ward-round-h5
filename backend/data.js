@@ -45,6 +45,13 @@ function recordObject(input) {
   return input;
 }
 
+function textField(value, label, max) {
+  if (typeof value !== 'string' || !value.trim() || value.trim().length > max) {
+    fail(400, label + '格式不正确。');
+  }
+  return value.trim();
+}
+
 function tokenHash(token) {
   return createHash('sha256').update(token).digest('hex');
 }
@@ -263,6 +270,11 @@ function createData({ databasePath, passwords, clock = () => new Date(), lateGra
     const deleteSession = db.prepare('DELETE FROM app_sessions WHERE token_hash = ?');
     const deleteExpired = db.prepare('DELETE FROM app_sessions WHERE expires_at <= ?');
     const deleteUserSessions = db.prepare('DELETE FROM app_sessions WHERE user_id = ?');
+    const selectMeta = db.prepare('SELECT value FROM app_meta WHERE key = ?');
+    const upsertMeta = db.prepare(`
+      INSERT INTO app_meta (key, value) VALUES (?, ?)
+      ON CONFLICT (key) DO UPDATE SET value = excluded.value
+    `);
     const insertAudit = db.prepare(`
       INSERT INTO app_audit
         (actor_id, actor_name, action, entity_type, entity_id, at, reason, before_json, after_json)
@@ -325,6 +337,69 @@ function createData({ databasePath, passwords, clock = () => new Date(), lateGra
       if (!session || !selectCredential.get(session.user_id)) return null;
       const user = safeUser(selectUser.get(session.user_id));
       return user?.active ? user : null;
+    }
+
+    function dingtalkBindings() {
+      try {
+        const parsed = JSON.parse(selectMeta.get('dingtalk_bindings')?.value || '{}');
+        return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+      } catch { return {}; }
+    }
+
+    function saveDingtalkBinding(actor, input) {
+      return transaction(() => {
+        const admin = authorizeAdmin(actor);
+        const fields = recordObject(input);
+        const openId = textField(fields.openId, '钉钉用户标识', 128);
+        const userId = textField(fields.userId, '本系统登录账号', 64);
+        const target = safeUser(selectUser.get(userId));
+        if (!target) fail(404, '找不到要绑定的本系统账号。');
+        const bindings = dingtalkBindings();
+        bindings[openId] = userId;
+        upsertMeta.run('dingtalk_bindings', JSON.stringify(bindings));
+        auditEntry(admin, 'integration.dingtalk.bind', 'user', userId, undefined, { openId });
+        return { openId, userId, name: target.name };
+      });
+    }
+
+    function removeDingtalkBinding(actor, openId) {
+      return transaction(() => {
+        const admin = authorizeAdmin(actor);
+        if (typeof openId !== 'string' || !openId) fail(400, '钉钉用户标识无效。');
+        const bindings = dingtalkBindings();
+        const removed = bindings[openId];
+        if (!removed) fail(404, '找不到这条钉钉绑定。');
+        delete bindings[openId];
+        upsertMeta.run('dingtalk_bindings', JSON.stringify(bindings));
+        auditEntry(admin, 'integration.dingtalk.unbind', 'user', removed, { openId }, undefined);
+        return { openId, userId: removed };
+      });
+    }
+
+    function listDingtalkBindings(actor) {
+      authorizeAdmin(actor);
+      return Object.entries(dingtalkBindings()).map(([openId, userId]) => {
+        const user = safeUser(selectUser.get(userId));
+        return { openId, userId, name: user?.name || userId, active: user?.active ?? false };
+      });
+    }
+
+    function loginByDingtalk(openId) {
+      if (typeof openId !== 'string' || !openId || openId.length > 128) return null;
+      const userId = dingtalkBindings()[openId];
+      if (!userId) return null;
+      const bound = safeUser(selectUser.get(userId));
+      if (!bound?.active || !selectCredential.get(userId)) return null;
+      const token = randomBytes(32).toString('base64url');
+      const now = time();
+      const ok = transaction(() => {
+        const current = safeUser(selectUser.get(userId));
+        if (!current?.active || !selectCredential.get(userId)) return false;
+        deleteExpired.run(now);
+        insertSession.run(tokenHash(token), userId, now + sessionLifeMs);
+        return true;
+      });
+      return ok ? { token, user: bound } : null;
     }
 
     function hasDefaultCredentials(allowedUserIds) {
@@ -814,7 +889,8 @@ function createData({ databasePath, passwords, clock = () => new Date(), lateGra
     }
 
     return {
-      db, read: store.read, login, authenticate, logout, hasDefaultCredentials, state, saveRule, disableRule, saveTemporaryTask,
+      db, read: store.read, login, loginByDingtalk, authenticate, logout, hasDefaultCredentials, state, saveRule, disableRule, saveTemporaryTask,
+      saveDingtalkBinding, removeDingtalkBinding, listDingtalkBindings,
       ...catalog, saveReminder: reminders.saveReminder, runReminders: reminders.run,
       saveRules, saveUser, submit, updateRecord, voidRecord, authorizeLate, updateMemo, audit, close,
       authorizeAdmin, authorizeUpload, auditBackup: (actor, action, id) => auditEntry(actor, action, 'backup', id)

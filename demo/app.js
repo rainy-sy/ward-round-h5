@@ -31,6 +31,7 @@
   let authPending = false;
   let signInMessage = '';
   let toastTimer;
+  let integrationState = null;
 
   const app = {
     remote,
@@ -61,6 +62,15 @@
       if (!remote || error?.status !== 401) return false;
       expireSession();
       return true;
+    },
+    async summarize(topic, transcript) {
+      if (remote) return store.summarize(topic, transcript);
+      const subject = (topic || '').trim();
+      const points = (transcript || '').trim().split(/[。！？；\r\n]+/).map(p => p.trim()).filter(Boolean);
+      return {
+        text: '教学主题\n' + subject + '\n\n讨论记录\n' + points.map(p => '• ' + p).join('\n'),
+        source: 'rule'
+      };
     },
     go(view, params = {}) {
       const query = new URLSearchParams();
@@ -145,12 +155,16 @@
 
   function renderSignIn() {
     document.title = '登录 · 教学查房上报系统';
+    const dingtalkReady = Boolean(integrationState?.dingtalk?.configured);
     host.innerHTML = '<section class="card signin-card">'
       + '<div class="signin-heading"><h1>登录教学查房工作台</h1><p>使用医院教学查房系统账号登录。</p></div>'
       + '<form class="stack"><label class="field"><span>用户名</span><input name="username" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" required></label>'
       + '<label class="field"><span>密码</span><input name="password" type="password" autocomplete="current-password" required></label>'
       + '<p class="flow-error" role="alert" hidden></p>'
-      + '<button class="btn primary" type="submit">登录</button></form></section>';
+      + '<button class="btn primary" type="submit">登录</button></form>'
+      + (dingtalkReady ? '<div class="signin-divider"><span>或使用钉钉</span></div>'
+        + '<button class="btn secondary signin-dingtalk" type="button">钉钉扫码登录</button>' : '')
+      + '</section>';
     const form = host.querySelector('form');
     const button = form.querySelector('button');
     const message = form.querySelector('[role="alert"]');
@@ -183,6 +197,44 @@
       if (sessionUser || !form.isConnected) render();
       else showError(signInMessage);
     };
+    const dingtalkButton = host.querySelector('.signin-dingtalk');
+    if (dingtalkButton) {
+      dingtalkButton.onclick = async () => {
+        message.hidden = true;
+        dingtalkButton.disabled = true;
+        try {
+          const { url } = await store.dingtalkAuthUrl();
+          window.location.assign(url);
+        } catch (error) {
+          showError(error.message);
+          dingtalkButton.disabled = false;
+        }
+      };
+    }
+  }
+
+  async function loadIntegrationState() {
+    if (!remote || !store || integrationState) return;
+    try { integrationState = await store.integrationStatus(); }
+    catch { integrationState = {}; }
+    if (!sessionUser && sessionReady && host.querySelector('.signin-card')) renderSignIn();
+  }
+
+  async function handleDingtalkCallback() {
+    const code = new URLSearchParams(window.location.search).get('code') || new URLSearchParams(window.location.hash.split('?')[1] || '').get('code');
+    if (!code || !remote) return;
+    sessionReady = false;
+    render();
+    try {
+      const { user } = await store.dingtalkLogin(code);
+      sessionUser = user;
+      signInMessage = '';
+    } catch (error) {
+      signInMessage = error.message;
+    }
+    window.history.replaceState(null, '', window.location.pathname + '#home');
+    sessionReady = true;
+    render();
   }
 
   function expireSession() {
@@ -317,7 +369,11 @@
     window.addEventListener('round:session-expired', () => {
       if (sessionUser) expireSession();
     });
-    checkSession();
+    if (new URLSearchParams(window.location.search).get('code')) {
+      handleDingtalkCallback().then(loadIntegrationState);
+    } else {
+      checkSession().then(loadIntegrationState);
+    }
   }
 
   window.addEventListener('hashchange', render);

@@ -159,6 +159,9 @@ svg { vertical-align: middle; flex-shrink: 0; }
 .signin-heading h1, .session-error h1 { font-size: 21px; }
 .signin-heading p { margin-top: 5px; color: var(--muted); }
 .signin-card input { font-size: 16px; }
+.signin-divider { display: flex; align-items: center; gap: 10px; margin: 16px 0 12px; color: var(--muted); font-size: 13px; }
+.signin-divider::before, .signin-divider::after { content: ''; flex: 1; height: 1px; background: var(--line); }
+.signin-dingtalk { width: 100%; }
 .field { display: grid; gap: 6px; min-width: 0; font-weight: 600; }
 .field input, .field select, .field textarea, .inline-field select {
   width: 100%;

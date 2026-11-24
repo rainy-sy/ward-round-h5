@@ -178,7 +178,7 @@
     });
     form.querySelector('.report-record-trigger')?.closest('section')?.after(form.querySelector('.report-memo'));
     const draftError = form.querySelector('[data-draft-error]');
-    form.querySelector('[data-report-draft]').onclick = () => {
+    form.querySelector('[data-report-draft]').onclick = async event => {
       const transcript = form.elements.transcript.value.trim();
       const topic = form.elements.topic.value.trim();
       if (!topic || !transcript || form.elements.memoText.value.trim()) {
@@ -187,14 +187,24 @@
         draftError.hidden = false;
         return;
       }
-      const draft = draftText(topic, transcript);
-      if (draft.length > form.elements.memoText.maxLength) {
-        draftError.textContent = '整理后的纪要超出长度限制，请缩短原文或手工编辑。';
-        draftError.hidden = false;
-        return;
-      }
-      form.elements.memoText.value = draft;
+      const trigger = event.currentTarget;
+      trigger.disabled = true;
       draftError.hidden = true;
+      try {
+        const { text: draft, source } = await app.summarize(topic, transcript);
+        if (draft.length > form.elements.memoText.maxLength) {
+          draftError.textContent = '整理后的纪要超出长度限制，请缩短原文或手工编辑。';
+          draftError.hidden = false;
+          return;
+        }
+        form.elements.memoText.value = draft;
+        if (source === 'ai' && typeof app.toast === 'function') app.toast('已由 AI 生成纪要草稿，请核对后确认。');
+      } catch (error) {
+        draftError.textContent = error.message;
+        draftError.hidden = false;
+      } finally {
+        trigger.disabled = false;
+      }
     };
 
     form.addEventListener('submit', async event => {
@@ -444,12 +454,22 @@
       message.textContent = text;
       message.hidden = false;
     }
-    form.querySelector('[data-draft]').onclick = () => {
+    form.querySelector('[data-draft]').onclick = async event => {
       const transcript = form.elements.transcript.value.trim();
       if (!transcript) return showError('先填写会议原文或讨论要点。');
       if (form.elements.text.value.trim()) return showError('纪要正文已有内容。清空正文后可重新整理。');
-      form.elements.text.value = draftText(record.topic, transcript);
+      const trigger = event.currentTarget;
+      trigger.disabled = true;
       message.hidden = true;
+      try {
+        const { text, source } = await app.summarize(record.topic, transcript);
+        form.elements.text.value = text;
+        if (source === 'ai' && typeof app.toast === 'function') app.toast('已由 AI 生成纪要草稿，请核对后确认。');
+      } catch (error) {
+        showError(error.message);
+      } finally {
+        trigger.disabled = false;
+      }
     };
     form.addEventListener('submit', async event => {
       event.preventDefault();

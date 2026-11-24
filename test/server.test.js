@@ -5,6 +5,7 @@ const os = require('node:os');
 const http = require('node:http');
 const test = require('node:test');
 const { startServer, networkConfiguration } = require('../server');
+const { createIntegrations } = require('../backend/integrations');
 
 const passwords = {
   admin: 'server-test-admin',
@@ -225,4 +226,55 @@ test('手机专用入口仅接受允许的非默认账号', async t => {
   const state = await (await phone.request('GET', '/api/state')).json();
   assert.ok(state.departments.every(department => department.id === 'pediatrics'));
   assert.equal((await phone.request('POST', '/api/activity-types', { name: '越权配置' })).status, 403);
+});
+
+test('集成状态公开可读，AI 总结在未配置模型时走本地规则', async t => {
+  const { server } = await setup(t);
+  const app = client(server);
+  const status = await (await app.request('GET', '/api/integrations/status')).json();
+  assert.equal(status.dingtalk.configured, false);
+  assert.equal(status.summarize.mode, 'rule');
+  assert.equal((await app.request('POST', '/api/integrations/summarize', { topic: '查房', transcript: '甲。' })).status, 401);
+  await app.login('admin');
+  const draft = await app.request('POST', '/api/integrations/summarize', { topic: '查房', transcript: '甲。乙。' });
+  assert.equal(draft.status, 200);
+  const body = await draft.json();
+  assert.equal(body.source, 'rule');
+  assert.match(body.text, /• 甲/);
+});
+
+test('钉钉绑定映射可用，未绑定身份被拒绝登录', async t => {
+  let currentOpenId = 'open-unbound';
+  const integrations = createIntegrations({
+    env: {
+      WARD_ROUND_DINGTALK_APP_KEY: 'k',
+      WARD_ROUND_DINGTALK_APP_SECRET: 's',
+      WARD_ROUND_DINGTALK_CORP_ID: 'c'
+    },
+    fetchImpl: async (url) => {
+      if (url.includes('gettoken')) return new Response(JSON.stringify({ errcode: 0, access_token: 't' }));
+      return new Response(JSON.stringify({ errcode: 0, openid: currentOpenId }));
+    }
+  });
+  const { server } = await setup(t, { integrations });
+  const admin = client(server);
+  await admin.login('admin');
+
+  const visitor = client(server);
+  assert.equal((await visitor.request('POST', '/api/integrations/dingtalk/login', { code: 'any' })).status, 403);
+
+  assert.equal((await admin.request('POST', '/api/integrations/dingtalk/bindings', { openId: 'open-bound', userId: 'teacher1' })).status, 201);
+  const list = await (await admin.request('GET', '/api/integrations/dingtalk/bindings')).json();
+  assert.equal(list.bindings.length, 1);
+  assert.equal(list.bindings[0].name, '李老师');
+
+  currentOpenId = 'open-bound';
+  const granted = await visitor.request('POST', '/api/integrations/dingtalk/login', { code: 'any' });
+  assert.equal(granted.status, 200);
+  const me = await (await visitor.request('GET', '/api/session')).json();
+  assert.equal(me.user.id, 'teacher1');
+
+  assert.equal((await admin.request('DELETE', '/api/integrations/dingtalk/bindings/' + encodeURIComponent('open-bound'))).status, 200);
+  const after = await (await admin.request('GET', '/api/integrations/dingtalk/bindings')).json();
+  assert.equal(after.bindings.length, 0);
 });

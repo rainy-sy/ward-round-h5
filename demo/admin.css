@@ -160,3 +160,9 @@
 .admin-roles legend { color: #57677e; padding: 0 4px; font-size: 13px; font-weight: 600; }
 .admin-roles .check-field { font-size: 13px; }
 .admin-roles input { width: 17px; height: 17px; flex-shrink: 0; }
+
+.integration-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 10px; }
+.integration-item { display: flex; flex-direction: column; gap: 6px; padding: 12px; border: 1px solid var(--line); border-radius: 10px; }
+.integration-item > .pill { align-self: flex-start; }
+.integration-item p { margin: 0; }
+.integration-req { font-size: 12px; color: var(--muted); word-break: break-all; }

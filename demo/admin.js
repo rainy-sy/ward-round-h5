@@ -492,7 +492,57 @@
       applicationSection.body.append(form);
     }
 
+    if (app.remote) renderIntegrations(root, app, alive);
+
     return () => { disposed = true; };
+  }
+
+  const integrationLabels = {
+    dingtalk: '钉钉免登', transcribe: 'AI 语音转写',
+    summarize: 'AI 纪要总结', notify: '钉钉工作通知'
+  };
+
+  async function renderIntegrations(root, app, alive) {
+    const card = element('details', 'card admin-section');
+    const summary = element('summary', 'admin-summary');
+    summary.append(element('span', 'admin-summary-title', '外部服务接入'));
+    summary.append(element('span', 'pill gray', '占位就绪'));
+    card.append(summary);
+    const body = element('div', 'admin-section-body stack');
+    card.append(body);
+    body.append(element('p', 'muted', '四个对接通道的代码与入口均已就绪。标注"待接入"的通道无需开发，配置对应环境变量或账号后即可启用。'));
+    root.append(card);
+
+    let status;
+    try { status = await app.store.integrationStatus(); }
+    catch (error) { body.append(element('p', 'flow-error', '读取接入状态失败：' + error.message)); return; }
+    if (!alive()) return;
+
+    const list = element('div', 'integration-grid');
+    for (const [key, label] of Object.entries(integrationLabels)) {
+      const item = status[key] || {};
+      const row = element('div', 'integration-item');
+      const badge = element('span', 'pill ' + (item.configured ? 'green' : 'gray'), item.configured ? '已接入' : '待接入');
+      row.append(badge, element('strong', '', label), element('p', 'muted', item.detail || ''));
+      if (!item.configured) {
+        const req = element('code', 'integration-req', (item.required || []).join('、'));
+        row.append(req);
+      }
+      list.append(row);
+    }
+    body.append(list);
+    if (typeof app.toast === 'function' && status.notify?.configured) {
+      const test = button('发送一条测试通知');
+      test.onclick = async () => {
+        test.disabled = true;
+        try {
+          const result = await app.store.notifyTest('这是一条来自教学查房系统的测试提醒。');
+          app.toast(result.sent ? '测试通知已发送到钉钉。' : '当前通道未启用，未发送通知。');
+        } catch (error) { app.toast('发送失败：' + error.message); }
+        finally { test.disabled = false; }
+      };
+      body.append(test);
+    }
   }
 
   global.RoundAdmin = { render };

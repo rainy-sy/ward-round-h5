@@ -10,6 +10,7 @@ const { createUploads } = require('./backend/uploads');
 const { createBackups } = require('./backend/backup');
 const { createReminderScheduler } = require('./backend/scheduler');
 const { createHttpsRedirectHandler } = require('./backend/redirect');
+const { createIntegrations } = require('./backend/integrations');
 
 const cookieName = 'ward_round_session';
 const uiDirectory = path.join(__dirname, 'demo');
@@ -319,6 +320,30 @@ function requestHandler(data, media, network) {
       }
 
       const token = tokenFrom(request);
+
+      // 集成状态与钉钉免登：登录前可用，让登录页决定展示哪些入口。
+      if (method === 'GET' && route === '/api/integrations/status') {
+        return json(response, 200, network.integrations.status());
+      }
+      if (method === 'GET' && route === '/api/integrations/dingtalk/auth-url') {
+        return json(response, 200, network.integrations.authUrl());
+      }
+      if (method === 'POST' && route === '/api/integrations/dingtalk/login') {
+        checkLoginRate(request);
+        const { code } = await readJson(request, 4096);
+        const identity = await network.integrations.dingtalkIdentity(code);
+        const session = data.loginByDingtalk(identity.openId);
+        if (!session) throw fault(403, '该钉钉账号尚未绑定本系统账号，请联系教务管理员。');
+        if (!permitted(session.user)) {
+          data.logout(session.token);
+          throw fault(403, '此账号未开通当前访问入口。');
+        }
+        if (token) data.logout(token);
+        setSession(response, session.token, network.secure);
+        loginAttempts.delete(request.socket.remoteAddress);
+        return json(response, 200, { user: session.user, openId: identity.openId });
+      }
+
       if (route === '/api/session') {
         if (method === 'GET') return json(response, 200, { user: permitted(data.authenticate(token)) });
         if (method === 'POST') {
@@ -346,6 +371,29 @@ function requestHandler(data, media, network) {
 
       const actor = permitted(data.authenticate(token));
       if (!actor) throw fault(401, '请先登录。');
+
+      // AI 纪要草稿：未配置模型时自动退回本地规则，前端无需分支。
+      if (method === 'POST' && route === '/api/integrations/summarize') {
+        const { topic, transcript } = await readJson(request, 32 * 1024);
+        const result = await network.integrations.summarize(topic, transcript);
+        return json(response, 200, result);
+      }
+      if (method === 'POST' && route === '/api/integrations/notify-test') {
+        data.authorizeAdmin(actor);
+        const { message } = await readJson(request, 8192);
+        const result = await network.integrations.notify(message);
+        return json(response, 200, result);
+      }
+      if (method === 'GET' && route === '/api/integrations/dingtalk/bindings') {
+        return json(response, 200, { bindings: data.listDingtalkBindings(actor) });
+      }
+      if (method === 'POST' && route === '/api/integrations/dingtalk/bindings') {
+        return json(response, 201, data.saveDingtalkBinding(actor, await readJson(request)));
+      }
+      if (method === 'DELETE' && route.startsWith('/api/integrations/dingtalk/bindings/')) {
+        const openId = decodeURIComponent(route.slice('/api/integrations/dingtalk/bindings/'.length));
+        return json(response, 200, data.removeDingtalkBinding(actor, openId));
+      }
 
       if (method === 'GET' && route === '/api/state') {
         const state = data.state(actor, url.searchParams.get('from') || undefined, url.searchParams.get('to') || undefined);
@@ -624,7 +672,8 @@ async function startServer({
   lateGrantHours = Number(process.env.WARD_ROUND_LATE_GRANT_HOURS || 48),
   reminderIntervalMs = Number(process.env.WARD_ROUND_REMINDER_INTERVAL_MS ?? 60000),
   httpRedirectPorts = process.env.WARD_ROUND_HTTP_REDIRECT_PORTS || [],
-  allowedUsers = process.env.WARD_ROUND_ALLOWED_USERS?.split(',').map(value => value.trim()).filter(Boolean)
+  allowedUsers = process.env.WARD_ROUND_ALLOWED_USERS?.split(',').map(value => value.trim()).filter(Boolean),
+  integrations = createIntegrations({ clock: clock || (() => new Date()) })
 } = {}) {
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error('无效的端口。');
   const network = networkConfiguration({ host, publicOrigin, tlsKey, tlsCert, allowDemoPassword });
@@ -632,6 +681,7 @@ async function startServer({
   network.dataDirectory = dataDirectory;
   network.clock = clock || (() => new Date());
   network.reminderIntervalMs = reminderIntervalMs;
+  network.integrations = integrations;
   mkdirSync(dataDirectory, { recursive: true });
   const data = createData({ databasePath: path.join(dataDirectory, 'ward-round.sqlite'), passwords, clock, lateGrantHours });
   let media;
