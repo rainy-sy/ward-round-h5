@@ -70,10 +70,6 @@
     return next.toISOString().slice(0, 10);
   }
 
-  function monthLabel(date) {
-    return `${Number(date.slice(0, 4))} 年 ${Number(date.slice(5, 7))} 月`;
-  }
-
   function shortDate(date) {
     return `${Number(date.slice(5, 7))}月${Number(date.slice(8, 10))}日`;
   }
@@ -84,10 +80,6 @@
     target.setUTCDate(target.getUTCDate() + 4 - day);
     const yearStart = new Date(Date.UTC(target.getUTCFullYear(), 0, 1));
     return Math.ceil((((target - yearStart) / 86400000) + 1) / 7);
-  }
-
-  function businessDate(date) {
-    return `${shortDate(date)} · 周${weekdays[new Date(date + 'T12:00:00Z').getUTCDay()]}`;
   }
 
   function taskStatus(task, state) {
@@ -157,8 +149,7 @@
     ].filter(Boolean).join('');
     const summary = (record.memo?.text || record.memo?.transcript || '').trim().replace(/\s+/g, ' ');
     return `<button type="button" class="record-card" data-action="record" data-value="${app.escape(record.id)}">
-      <span class="rc-head"><span class="rc-dept">${nameOf(state.departments, record.deptId)}${tags}</span>
-      <span class="rc-status">已完成</span></span>
+      <span class="rc-head"><span class="rc-dept">${nameOf(state.departments, record.deptId)}${tags}</span></span>
       <span class="rc-info">
         <span class="ri-label">带教教师</span><span class="ri-value">${app.escape(RoundStore.recordTeacherName(state, record) || '未填写')}</span>
         ${showDate ? `<span class="ri-label">查房日期</span><span class="ri-value">${app.escape(record.date)}</span>` : ''}
@@ -253,7 +244,7 @@
           </button>`).join('')}</div>
       </section>
       <section class="card notice-card">
-        <div class="card-head"><h2>${icon('bell', 20)} ${app.remote ? '任务提醒' : '任务提醒预览'}</h2><span class="pill blue">待上报 ${pending.length} 项</span></div>
+        <div class="card-head"><h2>${icon('bell', 20)} ${app.remote ? '任务提醒' : '任务提醒预览'}</h2><span class="pill blue">待处理 ${notices.length} 项</span></div>
         ${notices.length ? `<div class="notice-list">${notices.slice(0, 5).map(noticeRow).join('')}</div>` : empty('暂无待处理任务。')}
         ${notices.length > 5 ? `<details class="calendar-range"><summary>查看剩余 ${notices.length - 5} 项任务</summary>
           <div class="notice-list">${notices.slice(5).map(noticeRow).join('')}</div></details>` : ''}

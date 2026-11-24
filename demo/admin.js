@@ -471,8 +471,12 @@
       const roleControls = roles.map(role => {
         const control = input('allowedRoles', 'checkbox', false);
         control.value = role.id;
-        control.checked = allowed.includes(role.id);
-        const wrapper = element('label', 'check-field');
+        // 教务管理员在后端直接放行，这里是锁定项而不是可取消的开关，避免给出无效控制。
+        const fixed = role.id === 'admin';
+        control.checked = fixed || allowed.includes(role.id);
+        control.disabled = fixed;
+        const wrapper = element('label', 'check-field' + (fixed ? ' is-fixed' : ''));
+        if (fixed) wrapper.title = '教务管理员始终可用，不能关闭';
         wrapper.append(control, document.createTextNode(role.name));
         roleGroup.append(wrapper);
         return control;
@@ -496,7 +500,7 @@
         if (!form.reportValidity()) return;
         save(() => app.store.saveApplication({
           id, name: name.value.trim(), enabled: enabled.value === 'true',
-          allowedRoles: roleControls.filter(control => control.checked).map(control => control.value)
+          allowedRoles: roleControls.filter(control => control.checked || control.value === 'admin').map(control => control.value)
         }), '应用配置已保存', error, 'applications');
       };
       applicationSection.body.append(form);

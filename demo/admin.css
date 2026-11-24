@@ -171,6 +171,8 @@
 .admin-roles { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; padding: 10px; border: 1px solid #e3eaf3; border-radius: 9px; margin: 0; }
 .admin-roles legend { color: #57677e; padding: 0 4px; font-size: 13px; font-weight: 600; }
 .admin-roles .check-field { font-size: 13px; }
+.admin-roles .check-field.is-fixed { color: #86909c; cursor: default; }
+.admin-roles .check-field.is-fixed input { cursor: default; opacity: .75; }
 .admin-roles input { width: 17px; height: 17px; flex-shrink: 0; }
 
 .integration-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 10px; }
