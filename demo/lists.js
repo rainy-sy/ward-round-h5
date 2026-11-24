@@ -14,8 +14,9 @@
       node.disabled = disabled || busy; node.onclick = operation; return node;
     }
     function paint() {
-      body.innerHTML = shown.length ? shown.map(record => row(record)).join('') : '<p class="empty">暂无符合条件的记录。</p>';
-      notice.textContent = `共 ${total} 条，当前显示 ${shown.length} 条，第 ${page} 页`;
+      body.innerHTML = shown.length ? shown.map(record => row(record)).join('') : '<p class="empty">暂无符合条件的有效记录。</p>';
+      notice.textContent = total ? `共 ${total} 条，当前显示 ${shown.length} 条，第 ${page} 页` : '';
+      controls.hidden = total === 0;
       controls.replaceChildren(
         button('上一页', () => load(page - 1), page <= 1),
         button('下一页', () => load(page + 1), page * pageSize >= total),

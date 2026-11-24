@@ -463,7 +463,7 @@
       <section class="card calendar-card">${calendar(selected, today, state, records, tasks, showWeek)}
         <div class="calendar-legend">${['waiting', 'due', ...(!weekly ? ['grace'] : []), 'done', ...(!weekly ? ['late'] : []), 'overdue'].map(status =>
           `<span><i class="status-dot ${status}"></i>${app.escape(app.statusLabel(status))}</span>`).join('')}</div></section>
-      ${weekly ? `<section class="card"><div class="card-head"><h2>所选周科室任务</h2></div><div class="task-list">
+      ${weekly ? `<section class="card"><div class="card-head"><h2>所选周科室任务</h2><span class="record-hint">按科室展示</span></div><div class="task-list">
         ${scopedTasks.length ? scopedTasks.map(task => taskRow(task, state, true)).join('') : empty('所选周暂无带教任务。')}
         </div></section>` : `<div class="calendar-overview-actions">${button(`查看${shortDate(selected)}任务`, 'date', selected)}${extraAction}</div>`}
       ${unscheduled}
@@ -518,11 +518,13 @@
         ${kpi('参与科室', new Set(monthly.map(record => record.deptId)).size, 'slate')}
       </div>
       ${canReport ? `<div class="calendar-primary">${button(icon('plus', 16) + newLabel, 'new-report', view, 'primary')}</div>` : ''}
-      <section class="card calendar-card">${calendar(selected, today, state, monthly, tasks)}</section>
-      ${pendingTasks.length ? `<section class="card"><div class="card-head"><h2>本月临时待办</h2></div><div class="task-list">
+      <section class="card calendar-card">${calendar(selected, today, state, monthly, tasks)}
+        <div class="calendar-legend">${['waiting', 'due', 'done', 'overdue'].map(status =>
+          `<span><i class="status-dot ${status}"></i>${app.escape(app.statusLabel(status))}</span>`).join('')}</div></section>
+      ${pendingTasks.length ? `<section class="card"><div class="card-head"><h2>本月临时待办</h2><span class="record-hint">按日期顺序</span></div><div class="task-list">
         ${pendingTasks.map(task => taskRow(task, state, true)).join('')}</div></section>` : ''}
       <section class="card history-card">
-        <div class="card-head"><h2>${todayOnly ? '今日提交记录' : '上报记录'}</h2></div>
+        <div class="card-head calendar-record-heading"><h2>${todayOnly ? '今日提交记录' : '上报记录'}</h2><span class="record-hint">仅有效记录 · 时间倒序</span></div>
         <details class="calendar-range"${params.from || params.to ? ' open' : ''}><summary>按日期范围查询</summary>
           <form data-form="history-range" class="calendar-range-form">
             <div class="field-grid">
@@ -1066,7 +1068,7 @@
       const records = calendarRecords(state, view, query.deptId, undefined, query.activityTypeId)
         .filter(item => item.date >= query.from && item.date <= query.to)
         .sort((a, b) => b.submittedAt.localeCompare(a.submittedAt));
-      releases.push(RoundLists.render(historyHost, { app, query, records, row: record => recordRow(record, state),
+      releases.push(RoundLists.render(historyHost, { app, query, records, row: record => recordCard(record, state),
         onRecord: id => app.go('record', { id, ...calendarContext(view, params, app.today()) }) }));
     }
     return () => releases.forEach(release => release?.());
