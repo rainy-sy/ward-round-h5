@@ -340,6 +340,7 @@ body:not([data-view="home"]) .topbar { display: none; }
 .calendar-page .calendar-day:hover, .calendar-page .calendar-day[aria-pressed="true"] { background: var(--blue-soft); }
 .calendar-page .empty-day { pointer-events: none; }
 .calendar-page .calendar-legend { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); margin-top: 8px; gap: 6px 4px; }
+.calendar-page .calendar-legend[data-count="4"] { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 .calendar-page .calendar-legend span { font-size: 11px; white-space: nowrap; }
 .calendar-period-note { padding: 6px 9px; border-radius: 7px; background: var(--blue-soft); color: var(--blue-deep); font-size: 12px; }
 .calendar-primary .btn { width: 100%; }

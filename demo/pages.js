@@ -342,10 +342,11 @@
 
   function calendarFilters(state, deptId, choices = {}) {
     const labels = choices.labels || {};
+    const department = `<label><span>${labels.dept || '科室'}</span><select data-filter="deptId" aria-label="筛选科室">${optionList(state.departments, deptId, '全部科室')}</select></label>`;
+    const typeFilter = `<label><span>活动类型</span><select data-filter="activityTypeId" aria-label="筛选活动类型">${optionList(state.activityTypes, choices.activityType, '全部类型')}</select></label>`;
     return `<section class="card calendar-filters">
-      <label><span>${labels.dept || '科室'}</span><select data-filter="deptId" aria-label="筛选科室">${optionList(state.departments, deptId, '全部科室')}</select></label>
+      ${choices.showTypes ? typeFilter : ''}${department}
       ${choices.teachers ? `<label><span>${labels.teacher || '记录教师'}</span><select data-filter="teacherId" aria-label="筛选记录教师">${optionList(choices.teachers, choices.teacher, '全部教师')}</select></label>` : ''}
-      ${choices.showTypes ? `<label><span>活动类型</span><select data-filter="activityTypeId" aria-label="筛选活动类型">${optionList(state.activityTypes, choices.activityType, '全部类型')}</select></label>` : ''}
       ${choices.bedside ? `<div class="calendar-view-picker day-status" role="group" aria-label="日历视图">
         <button type="button" data-action="calendar-view" data-value="month" aria-pressed="${!choices.showWeek}">月历</button>
         <button type="button" data-action="calendar-view" data-value="week" aria-pressed="${Boolean(choices.showWeek)}">周历</button>
@@ -370,6 +371,13 @@
 
   function kpi(label, value, color) {
     return `<div class="kpi ${color}"><strong>${value}</strong><span>${label}</span></div>`;
+  }
+
+  // 图例按项数排版：4 项排成一行，6 项排成 3 列 2 行，避免第二行只落一项留下空洞。
+  function legend(statuses) {
+    const app = currentApp;
+    return `<div class="calendar-legend" data-count="${statuses.length}">${statuses.map(status =>
+      `<span><i class="status-dot ${status}"></i>${app.escape(app.statusLabel(status))}</span>`).join('')}</div>`;
   }
 
   function selectedDate(params, today) {
@@ -447,22 +455,21 @@
     const rate = scopedTasks.length ? `${Math.round(completed / scopedTasks.length * 100)}%` : '—';
     const extraAction = !weekly && app.actor()?.role === 'staff' ? button('新建非教学日查房', 'new-report', 'non-teaching') : '';
     const metrics = `<div class="kpi-grid">
-      ${kpi(weekly ? '应做科室' : '总共应查', scopedTasks.length, 'blue')}
-      ${kpi(weekly ? '已达标' : '已完成', completed, 'green')}
-      ${kpi(weekly ? '尚未达标' : '逾期未完成', weekly ? remaining + overdue : overdue, 'red')}
+      ${kpi(weekly ? '应完成科室' : '总共应查', scopedTasks.length, 'blue')}
+      ${kpi('已完成', completed, 'green')}
+      ${kpi(weekly ? '未完成' : '逾期未完成', weekly ? remaining + overdue : overdue, 'red')}
       ${kpi(weekly ? '完成率' : '待完成', weekly ? rate : remaining, 'slate')}
       ${weekly ? '' : kpi('其中补报', late, 'amber')}
       </div>`;
     return `<div class="calendar-page">${calendarHead(app.escape(app.label(view)), headBack('navigate', 'home', '返回工作台'),
       button('数据统计', 'stats', view, 'quiet'))}
       ${calendarFilters(state, department, { teachers, teacher, date: selected, bedside: weekly, showWeek,
-        ...(weekly ? {} : { labels: { dept: '查房科室', teacher: '查房教师' } }) })}
+        labels: weekly ? { dept: '查房科室' } : { dept: '查房科室', teacher: '查房教师' } })}
       ${weekly ? `<p class="calendar-period-note">当前统计周期：第 ${weekNumber(start)} 周（${shortDate(start)} - ${shortDate(end)}）· 每科室每周一次</p>` : ''}
       ${metrics}
       ${!weekly && teacher ? '<p class="calendar-period-note">教师筛选只影响记录，排班按科室统计</p>' : ''}
       <section class="card calendar-card">${calendar(selected, today, state, records, tasks, showWeek)}
-        <div class="calendar-legend">${['waiting', 'due', ...(!weekly ? ['grace'] : []), 'done', ...(!weekly ? ['late'] : []), 'overdue'].map(status =>
-          `<span><i class="status-dot ${status}"></i>${app.escape(app.statusLabel(status))}</span>`).join('')}</div></section>
+        ${legend(['waiting', 'due', ...(!weekly ? ['grace'] : []), 'done', ...(!weekly ? ['late'] : []), 'overdue'])}</section>
       ${weekly ? `<section class="card"><div class="card-head"><h2>所选周科室任务</h2><span class="record-hint">按科室展示</span></div><div class="task-list">
         ${scopedTasks.length ? scopedTasks.map(task => taskRow(task, state, true)).join('') : empty('所选周暂无带教任务。')}
         </div></section>` : `<div class="calendar-overview-actions">${button(`查看${shortDate(selected)}任务`, 'date', selected)}${extraAction}</div>`}
@@ -511,7 +518,8 @@
       .sort((first, second) => first.date.localeCompare(second.date));
     return `<div class="calendar-page">${calendarHead(app.escape(app.label(view)), headBack('navigate', 'home', '返回工作台'),
       button('数据统计', 'stats', view, 'quiet'))}
-      ${calendarFilters(state, department, { showTypes: isOther, activityType, date: selected })}
+      ${calendarFilters(state, department, { showTypes: isOther, activityType, date: selected,
+        labels: { dept: isOther ? '科室' : '查房科室' } })}
       <div class="kpi-grid">
         ${isTodayMonth ? kpi('今日提交', monthly.filter(record => record.date === today).length, 'blue') : ''}
         ${kpi(isOther ? '本月活动' : '本月累计', monthly.length, 'green')}
@@ -519,8 +527,7 @@
       </div>
       ${canReport ? `<div class="calendar-primary">${button(icon('plus', 16) + newLabel, 'new-report', view, 'primary')}</div>` : ''}
       <section class="card calendar-card">${calendar(selected, today, state, monthly, tasks)}
-        <div class="calendar-legend">${['waiting', 'due', 'done', 'overdue'].map(status =>
-          `<span><i class="status-dot ${status}"></i>${app.escape(app.statusLabel(status))}</span>`).join('')}</div></section>
+        ${legend(['waiting', 'due', 'done', 'overdue'])}</section>
       ${pendingTasks.length ? `<section class="card"><div class="card-head"><h2>本月临时待办</h2><span class="record-hint">按日期顺序</span></div><div class="task-list">
         ${pendingTasks.map(task => taskRow(task, state, true)).join('')}</div></section>` : ''}
       <section class="card history-card">
