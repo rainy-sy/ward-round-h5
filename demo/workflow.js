@@ -156,12 +156,6 @@
       + '<input name="topic" maxlength="100" required placeholder="输入本次查房或教学主题"'
       + (temporary ? ' value="' + app.escape(task.title) + '"' : '') + '></label>'
       + '<div id="ward-media"></div>'
-      + '<details class="card report-notes report-memo"><summary>原文与纪要（选填）</summary>'
-      + '<p class="muted">可手工填写，随记录保存为草稿。</p>'
-      + '<label class="field"><span>录音原文或讨论要点</span><textarea name="transcript" rows="3" maxlength="8000"></textarea></label>'
-      + '<button type="button" class="btn secondary" data-report-draft>整理成纪要草稿</button>'
-      + '<label class="field"><span>纪要正文</span><textarea name="memoText" rows="3" maxlength="10000"></textarea></label>'
-      + '<p class="flow-error" data-draft-error role="alert" hidden></p></details>'
       + '<details class="card report-notes"><summary>活动说明（选填）</summary>'
       + '<label class="field"><textarea aria-label="活动说明" name="notes" rows="3" maxlength="2000" placeholder="填写讨论要点或补充说明"></textarea></label></details>'
       + '<section class="flow-submit"><p id="ward-report-error" class="flow-error" role="alert" hidden></p>'
@@ -200,43 +194,11 @@
         name(teachersOf(deptValue()), form.elements.teacherId.value), when(submittedAt), actor.name
       ].join(' · ')
     });
-    form.querySelector('.report-record-trigger')?.closest('section')?.after(form.querySelector('.report-memo'));
-    const draftError = form.querySelector('[data-draft-error]');
-    form.querySelector('[data-report-draft]').onclick = async event => {
-      const transcript = form.elements.transcript.value.trim();
-      const topic = form.elements.topic.value.trim();
-      if (!topic || !transcript || form.elements.memoText.value.trim()) {
-        draftError.textContent = !topic || !transcript
-          ? '请先填写主题和原文。' : '纪要已有内容，清空后可重新整理。';
-        draftError.hidden = false;
-        return;
-      }
-      const trigger = event.currentTarget;
-      trigger.disabled = true;
-      draftError.hidden = true;
-      try {
-        const { text: draft, source } = await app.summarize(topic, transcript);
-        if (draft.length > form.elements.memoText.maxLength) {
-          draftError.textContent = '整理后的纪要超出长度限制，请缩短原文或手工编辑。';
-          draftError.hidden = false;
-          return;
-        }
-        form.elements.memoText.value = draft;
-        if (source === 'ai' && typeof app.toast === 'function') app.toast('已由 AI 生成纪要草稿，请核对后确认。');
-      } catch (error) {
-        draftError.textContent = error.message;
-        draftError.hidden = false;
-      } finally {
-        trigger.disabled = false;
-      }
-    };
 
     form.addEventListener('submit', async event => {
       event.preventDefault();
       if (busy || recording || pendingMedia) return;
-      const { transcript: rawTranscript, memoText, ...fields } = Object.fromEntries(new FormData(form));
-      const transcript = rawTranscript.trim();
-      const text = memoText.trim();
+      const fields = Object.fromEntries(new FormData(form));
       if (!fields.topic.trim() || (type === 'other' && !fields.participants.trim())) {
         error.textContent = '请填写有效的主题和必填字段。';
         error.hidden = false;
@@ -260,7 +222,6 @@
         const record = await app.store.submit({
           ...fields, type, taskId: task?.id,
           ...(temporary ? { date: task.date, activityTypeId: task.activityTypeId } : {}),
-          ...(transcript || text ? { memo: { transcript, text, status: 'draft' } } : {}),
           ...(unscheduled ? { unscheduled: true } : {}),
           ...(isAdmin ? { deptId: fields.deptId || initialDept, userId: actor.id }
             : (!app.remote ? { deptId: actor.deptId, userId: actor.id } : {})),
@@ -297,15 +258,6 @@
       }
     });
     return () => media.destroy();
-  }
-
-  function draftText(topic, transcript) {
-    const points = transcript
-      .split(/[。！？；\r\n]+/)
-      .map(point => point.trim())
-      .filter(Boolean);
-    return '教学主题\n' + topic + '\n\n讨论记录\n'
-      + points.map(point => '• ' + point).join('\n');
   }
 
   function revisionHistory(record, state, app) {

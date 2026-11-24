@@ -58,7 +58,6 @@
 
 .report-notes summary { cursor: pointer; font-weight: 600; }
 .report-notes .field { margin-top: 8px; }
-.report-memo :is(p, button) { margin-top: 8px; }
 .report-task-summary { margin-bottom: 10px; overflow-wrap: anywhere; }
 .report-task-summary p { margin-top: 4px; white-space: pre-wrap; }
 .report-media-section { display: grid; gap: 7px; }

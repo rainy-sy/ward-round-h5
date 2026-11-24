@@ -653,7 +653,8 @@ async function run() {
     assert.equal(await evaluate(select('#ward-report-form [name=topic]') + '.value'), taskTitle);
     assert.equal(await evaluate(select('#ward-report-form [name=date]') + '.readOnly'), true);
     const alternateTeacherId = await evaluate('Array.from(document.querySelector("#ward-report-form [name=teacherId]").options).find(option=>option.value&&option.textContent!=="李老师").value');
-    await fill('#ward-report-form', { teacherId: alternateTeacherId, participants: '内科带教小组', transcript: '验收讨论内容' });
+    await fill('#ward-report-form', { teacherId: alternateTeacherId, participants: '内科带教小组' });
+    assert.equal(await evaluate('!!document.querySelector("#ward-report-form [name=transcript]")'), false, 'Report form should not ask for memo');
     await submit('#ward-report-form');
     await until(() => evaluate('!!' + select('#memo-form')), 'Temporary report did not save');
     const temporaryRecord = await evaluate('fetch("/api/state").then(r=>r.json()).then(s=>s.records.find(r=>r.taskId===' + JSON.stringify(temporaryTask.id) + '))');
@@ -661,7 +662,17 @@ async function run() {
     assert.equal(temporaryRecord.teacherId, alternateTeacherId);
     assert.equal(temporaryRecord.activityTypeId, activityType.id);
     assert.equal(temporaryRecord.date, today);
-    assert.equal(temporaryRecord.memo.transcript, '验收讨论内容');
+    assert.equal(temporaryRecord.memo ?? null, null);
+    // 纪要改到记录详情补录：原文 → 整理草稿 → 确认纪要
+    await evaluate('(() => { const form = document.querySelector("#memo-form");'
+      + 'form.elements.transcript.value = "验收讨论内容";'
+      + 'form.querySelector("[data-draft]").click(); })()');
+    await until(() => evaluate('document.querySelector("#memo-form [name=text]").value.trim().length > 0'), 'Detail page did not draft memo');
+    await evaluate('document.querySelector("#memo-form button[value=confirmed]").click()');
+    await until(() => evaluate('fetch("/api/state").then(r=>r.json()).then(s=>s.records.find(r=>r.taskId==='
+      + JSON.stringify(temporaryTask.id) + ')?.memo?.status === "confirmed")'), 'Memo was not confirmed from record detail');
+    assert.equal(await evaluate('fetch("/api/state").then(r=>r.json()).then(s=>s.records.find(r=>r.taskId==='
+      + JSON.stringify(temporaryTask.id) + ').memo.transcript)'), '验收讨论内容');
     await mobile('Temporary task report detail');
     await click(select('#logout-button'));
     await login('admin');
