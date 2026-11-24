@@ -1,12 +1,31 @@
-.flow-heading [data-back] {
-  align-self: flex-start;
-  margin-bottom: 6px;
+.flow-heading {
+  position: relative;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  min-height: 50px;
+  margin: -12px -12px 10px;
+  padding: 4px 10px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--line);
 }
 
-.flow-heading h1 { margin-top: 8px; }
-.flow-heading p { margin: 0; }
-.head-more { position: absolute; top: 8px; right: 2px; font-size: 22px; line-height: 1; color: var(--ink); letter-spacing: 1px; }
-.flow-heading { position: relative; }
+.flow-heading [data-back] {
+  align-self: center;
+  min-height: 32px;
+  margin: 0;
+  padding: 4px 2px;
+  border: 0;
+  background: transparent;
+  color: var(--blue-deep);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.flow-heading h1 { margin: 0; font-size: 17px; font-weight: 600; text-align: center; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.flow-heading p { grid-column: 1 / -1; margin: 0 0 4px; color: #999999; font-size: 12px; }
+.head-more { position: static; font-size: 20px; line-height: 1; color: var(--muted); letter-spacing: 1px; }
 
 #memo-form { gap: 14px; }
 #memo-form .field { margin-top: 10px; }
@@ -190,7 +209,7 @@
   border-bottom: 2px solid var(--blue);
 }
 
-.stats-filters { display: grid; gap: 7px; padding: 8px 10px; }
+.stats-filters { display: grid; gap: 8px; padding: 12px; }
 .stats-periods { gap: 5px; }
 .stats-periods button {
   min-height: 35px;
@@ -201,7 +220,7 @@
   color: var(--ink);
   font-size: 13px;
 }
-.stats-periods button[aria-pressed="true"] { background: var(--blue-deep); color: white; font-weight: 700; }
+.stats-periods button[aria-pressed="true"] { background: var(--blue); color: white; font-weight: 600; }
 
 .stats-date-row {
   display: grid;
@@ -236,11 +255,11 @@
 .stats-lead { display: grid; gap: 3px; }
 .stats-lead strong {
   color: var(--blue-deep);
-  font-size: 35px;
+  font-size: 36px;
   line-height: 1.05;
   font-variant-numeric: tabular-nums;
 }
-.stats-lead h2 { color: var(--muted); font-size: 13px; font-weight: 600; }
+.stats-lead h2 { color: #999999; font-size: 13px; font-weight: 400; }
 .stats-dashboard .flow-metrics {
   display: flex;
   flex-wrap: wrap;
@@ -272,9 +291,9 @@
 .stats-departments .card-head h2 { font-size: 15px; }
 .stats-scope { font-size: 12px; overflow-wrap: anywhere; text-align: right; }
 .stats-departments .flow-table { font-size: 12px; }
-.stats-departments .flow-table :is(th, td) { padding: 4px; text-align: center; }
-.stats-departments .flow-table thead th, .stats-departments .flow-table tfoot { background: #f4f7fb; }
-.stats-departments .flow-table thead th { white-space: normal; }
+.stats-departments .flow-table :is(th, td) { padding: 6px 4px; text-align: center; }
+.stats-departments .flow-table thead th, .stats-departments .flow-table tfoot { background: #fafafa; }
+.stats-departments .flow-table thead th { white-space: normal; color: #666666; font-weight: 600; }
 .stats-departments .flow-table :is(th, td):first-child { text-align: left; }
 .stats-departments .flow-inline { max-width: 8em; padding: 5px 0; white-space: normal; overflow-wrap: anywhere; text-align: left; }
 .stats-departments .table-sort { min-height: 30px; min-width: 2em; padding: 2px 0; }
