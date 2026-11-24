@@ -123,7 +123,7 @@
 
 .flow-error {
   margin: 0;
-  color: #ac242d;
+  color: var(--red);
   font-size: 14px;
 }
 
@@ -310,7 +310,7 @@
 .revision-list details { border-top: 1px solid #e3eaf3; padding: 10px 0; }
 .revision-list summary { cursor: pointer; color: #145cc3; font-weight: 600; }
 .revision-list details > p { margin-top: 8px; overflow-wrap: anywhere; }
-.void-notice { color: #a32c3b; background: #fff0f1; }
+.void-notice { color: var(--red); background: var(--red-soft); }
 
 .flow-list, .media-drafts, .media-attachments { padding: 0; margin: 0; list-style: none; }
 .flow-list li + li, .media-draft + .media-draft { border-top: 1px solid #e8eef6; }
