@@ -159,6 +159,10 @@ function createData({ databasePath, passwords, clock = () => new Date(), lateGra
       WHERE entity_type = 'rule' AND action IN ('rule.update', 'rule.disable') AND before_json IS NOT NULL
       ORDER BY id
     `);
+    const submittedBy = db.prepare(`
+      SELECT entity_id AS recordId, actor_id AS userId, actor_name AS name
+      FROM app_audit WHERE entity_type = 'record' AND action = 'record.submit' ORDER BY id
+    `);
     function readPreviousRuleChanges() {
       return previousRuleChanges.all().flatMap(({ entity_id, at, before_json }) => {
         const time = Date.parse(at);
@@ -210,8 +214,21 @@ function createData({ databasePath, passwords, clock = () => new Date(), lateGra
       return referenced;
     }
 
+    function saveHistoricalReporterNames(snapshot) {
+      const records = (snapshot.records || []).filter(record => record.userId && !record.reporterName);
+      if (!records.length) return;
+      const submissions = new Map(submittedBy.all().map(entry => [entry.recordId, entry]));
+      const users = new Map((snapshot.users || []).map(user => [user.id, user.name]));
+      for (const record of records) {
+        const submission = submissions.get(record.id);
+        const name = (submission?.userId === record.userId && submission.name) || users.get(record.userId);
+        if (name) record.reporterName = name;
+      }
+    }
+
     function syncUsers(snapshot) {
       const referenced = saveHistoricalTeacherNames(snapshot);
+      saveHistoricalReporterNames(snapshot);
       const users = allUsers.all().map(safeUser);
       // Existing records keep their own teacher name and department even if the account moves.
       const current = users
@@ -340,10 +357,21 @@ function createData({ databasePath, passwords, clock = () => new Date(), lateGra
     }
 
     function dingtalkBindings() {
+      const bindings = Object.create(null);
       try {
         const parsed = JSON.parse(selectMeta.get('dingtalk_bindings')?.value || '{}');
-        return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
-      } catch { return {}; }
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          for (const [openId, value] of Object.entries(parsed)) {
+            const binding = typeof value === 'string' ? { userId: value } : value;
+            if (typeof binding?.userId === 'string') bindings[openId] = binding;
+          }
+        }
+      } catch { /* An invalid saved value has no usable bindings. */ }
+      return bindings;
+    }
+
+    function dingtalkNotificationRecipient(userId) {
+      return Object.values(dingtalkBindings()).find(binding => binding.userId === userId && binding.dingUserId)?.dingUserId || '';
     }
 
     function saveDingtalkBinding(actor, input) {
@@ -355,10 +383,22 @@ function createData({ databasePath, passwords, clock = () => new Date(), lateGra
         const target = safeUser(selectUser.get(userId));
         if (!target) fail(404, '找不到要绑定的本系统账号。');
         const bindings = dingtalkBindings();
-        bindings[openId] = userId;
+        const previous = bindings[openId];
+        let dingUserId;
+        if (fields.dingUserId === undefined) {
+          dingUserId = previous?.userId === userId ? previous.dingUserId : undefined;
+        } else if (fields.dingUserId != null && fields.dingUserId !== '') {
+          dingUserId = textField(fields.dingUserId, '钉钉企业成员 ID', 128);
+          if (/[,\s\x00-\x1f\x7f]/.test(dingUserId)) fail(400, '钉钉企业成员 ID 格式无效。');
+        }
+        if (dingUserId && Object.entries(bindings).some(([key, binding]) => key !== openId && binding.dingUserId &&
+          (binding.userId === userId ? binding.dingUserId !== dingUserId : binding.dingUserId === dingUserId))) {
+          fail(409, '钉钉企业成员 ID 与已有账号绑定冲突。');
+        }
+        bindings[openId] = { userId, dingUserId };
         upsertMeta.run('dingtalk_bindings', JSON.stringify(bindings));
-        auditEntry(admin, 'integration.dingtalk.bind', 'user', userId, undefined, { openId });
-        return { openId, userId, name: target.name };
+        auditEntry(admin, 'integration.dingtalk.bind', 'user', userId, previous, { openId, dingUserId });
+        return { openId, userId, dingUserId, name: target.name };
       });
     }
 
@@ -371,22 +411,22 @@ function createData({ databasePath, passwords, clock = () => new Date(), lateGra
         if (!removed) fail(404, '找不到这条钉钉绑定。');
         delete bindings[openId];
         upsertMeta.run('dingtalk_bindings', JSON.stringify(bindings));
-        auditEntry(admin, 'integration.dingtalk.unbind', 'user', removed, { openId }, undefined);
-        return { openId, userId: removed };
+        auditEntry(admin, 'integration.dingtalk.unbind', 'user', removed.userId, { openId, dingUserId: removed.dingUserId }, undefined);
+        return { openId, userId: removed.userId };
       });
     }
 
     function listDingtalkBindings(actor) {
       authorizeAdmin(actor);
-      return Object.entries(dingtalkBindings()).map(([openId, userId]) => {
+      return Object.entries(dingtalkBindings()).map(([openId, { userId, dingUserId }]) => {
         const user = safeUser(selectUser.get(userId));
-        return { openId, userId, name: user?.name || userId, active: user?.active ?? false };
+        return { openId, userId, dingUserId, name: user?.name || userId, active: user?.active ?? false };
       });
     }
 
     function loginByDingtalk(openId) {
       if (typeof openId !== 'string' || !openId || openId.length > 128) return null;
-      const userId = dingtalkBindings()[openId];
+      const userId = dingtalkBindings()[openId]?.userId;
       if (!userId) return null;
       const bound = safeUser(selectUser.get(userId));
       if (!bound?.active || !selectCredential.get(userId)) return null;
@@ -454,6 +494,7 @@ function createData({ databasePath, passwords, clock = () => new Date(), lateGra
         store.ensureTasks(start, end);
         const snapshot = store.read();
         saveHistoricalTeacherNames(snapshot);
+        saveHistoricalReporterNames(snapshot);
         const { departments, users, teachers, activityTypes, rules, tasks, records, activityPlans = [], applications = defaultApplications(), userApplications = {},
           reminderRules = [], notificationJobs = [], notificationQueueInfo = null } = snapshot;
         const lateGrants = grantRows();
@@ -554,7 +595,7 @@ function createData({ databasePath, passwords, clock = () => new Date(), lateGra
       revokeSessions: id => deleteUserSessions.run(id) });
 
     const reminders = createReminders({
-      read: store.read, write: writeSnapshot, adminWrite, userFor, auditEntry, clock,
+      read: store.read, write: writeSnapshot, adminWrite, userFor, auditEntry, clock, directoryFor: dingtalkNotificationRecipient,
       prepareTasks() {
         const today = RoundStore.today(time());
         store.ensureTasks(RoundStore.addDays(today, -7), RoundStore.addDays(today, 7));
@@ -820,7 +861,7 @@ function createData({ databasePath, passwords, clock = () => new Date(), lateGra
         if (!snapshot.teachers.some(item => item.id === teacherId && item.deptId === deptId && item.active !== false)) fail(400, '请选择启用的带教教师。');
         if (type === 'other' && !snapshot.activityTypes.some(item => item.id === activityTypeId && item.active !== false)) fail(400, '请选择启用的活动类型。');
 
-        inputRecord.attachments = canonicalAttachments(fields.attachments ?? [], user, resolveAttachments, { state: snapshot });
+        inputRecord.attachments = canonicalAttachments(fields.attachments ?? [], user, resolveAttachments, { state: snapshot, deptId });
         const grant = taskId ? grantRows().find((item) => (
           item.taskId === taskId && item.deptId === deptId && !item.usedAt && Date.parse(item.expiresAt) > time()
         )) : null;
@@ -893,7 +934,7 @@ function createData({ databasePath, passwords, clock = () => new Date(), lateGra
     return {
       db, read: store.read, login, loginByDingtalk, authenticate, logout, hasDefaultCredentials, state, saveRule, disableRule, saveTemporaryTask,
       saveDingtalkBinding, removeDingtalkBinding, listDingtalkBindings,
-      ...catalog, saveReminder: reminders.saveReminder, runReminders: reminders.run,
+      ...catalog, saveReminder: reminders.saveReminder, runReminders: reminders.run, deliverReminders: reminders.deliver,
       saveRules, saveUser, submit, updateRecord, voidRecord, authorizeLate, updateMemo, audit, close,
       authorizeAdmin, authorizeUpload, auditBackup: (actor, action, id) => auditEntry(actor, action, 'backup', id)
     };

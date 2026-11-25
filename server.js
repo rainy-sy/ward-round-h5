@@ -11,6 +11,8 @@ const { createBackups } = require('./backend/backup');
 const { createReminderScheduler } = require('./backend/scheduler');
 const { createHttpsRedirectHandler } = require('./backend/redirect');
 const { createIntegrations } = require('./backend/integrations');
+const { createDingtalkDelivery } = require('./backend/dingtalk-delivery');
+const { createDingtalkAuth } = require('./backend/dingtalk-auth');
 
 const cookieName = 'ward_round_session';
 const uiDirectory = path.join(__dirname, 'demo');
@@ -263,11 +265,16 @@ function requestHandler(data, media, network) {
     } catch (error) { console.error('自动备份失败：' + error.message); }
   }
   const scheduler = createReminderScheduler({ intervalMs: network.reminderIntervalMs, now: network.clock,
-    run(actor) {
+    async run(actor) {
       const admin = actor || data.read().users.find(user => user.active !== false && user.role === 'admin'
         && data.db.prepare('SELECT 1 FROM app_credentials WHERE user_id=?').get(user.id));
       if (!admin) throw fault(503, '没有启用的教务管理员，暂时无法自动检查提醒。');
-      return data.runReminders(admin);
+      const summary = data.runReminders(admin);
+      // 站内队列建好后同一轮把工作通知发出去；未配置钉钉时 deliver 直接返回空对象。
+      const delivered = await data.deliverReminders(admin, network.delivery);
+      if (!delivered.channelStatus) return summary;
+      return { ...summary, channelStatus: delivered.channelStatus, delivery: {
+        submitted: delivered.submitted, sent: delivered.sent, pending: delivered.pending } };
     },
     onError: error => console.error('自动检查提醒失败：' + error.message)
   });
@@ -323,14 +330,21 @@ function requestHandler(data, media, network) {
 
       // 集成状态与钉钉免登：登录前可用，让登录页决定展示哪些入口。
       if (method === 'GET' && route === '/api/integrations/status') {
-        return json(response, 200, network.integrations.status());
+        const status = network.integrations.status();
+        status.notifyUser = network.delivery.status();
+        return json(response, 200, status);
       }
       if (method === 'GET' && route === '/api/integrations/dingtalk/auth-url') {
-        return json(response, 200, network.integrations.authUrl());
+        const result = network.integrations.authUrl();
+        // 把 state 绑到浏览器 cookie，回调时校验同一次扫码，避免他人构造回调链接。
+        response.setHeader('Set-Cookie',
+          network.dingtalkAuth.issue(result.state, network.secure, url.searchParams.get('route') || 'home'));
+        return json(response, 200, result);
       }
       if (method === 'POST' && route === '/api/integrations/dingtalk/login') {
         checkLoginRate(request);
-        const { code } = await readJson(request, 4096);
+        const { code, state } = await readJson(request, 4096);
+        network.dingtalkAuth.consume(request.headers.cookie, state);
         const identity = await network.integrations.dingtalkIdentity(code);
         const session = data.loginByDingtalk(identity.openId);
         if (!session) throw fault(403, '该钉钉账号尚未绑定本系统账号，请联系教务管理员。');
@@ -376,6 +390,17 @@ function requestHandler(data, media, network) {
       if (method === 'POST' && route === '/api/integrations/summarize') {
         const { topic, transcript } = await readJson(request, 32 * 1024);
         const result = await network.integrations.summarize(topic, transcript);
+        return json(response, 200, result);
+      }
+      // 录音转写：直接读已上传的音频附件，避免二次上传。
+      if (method === 'POST' && route === '/api/integrations/transcribe') {
+        const { attachmentId } = await readJson(request, 4096);
+        const attachment = media.get(actor, attachmentId, data.read());
+        if (!attachment) throw fault(404, '找不到这段录音，请重新上传后再转写。');
+        if (!/^audio\//.test(attachment.type || '')) throw fault(400, '只有录音文件可以转写。');
+        if (attachment.size > 25 * 1024 * 1024) throw fault(400, '录音超过 25MB，请缩短录音后再转写。');
+        const bytes = await readFile(attachment.path);
+        const result = await network.integrations.transcribe(new Blob([bytes], { type: attachment.type }), attachment.type);
         return json(response, 200, result);
       }
       if (method === 'POST' && route === '/api/integrations/notify-test') {
@@ -673,7 +698,9 @@ async function startServer({
   reminderIntervalMs = Number(process.env.WARD_ROUND_REMINDER_INTERVAL_MS ?? 60000),
   httpRedirectPorts = process.env.WARD_ROUND_HTTP_REDIRECT_PORTS || [],
   allowedUsers = process.env.WARD_ROUND_ALLOWED_USERS?.split(',').map(value => value.trim()).filter(Boolean),
-  integrations = createIntegrations({ clock: clock || (() => new Date()) })
+  integrations = createIntegrations({ clock: clock || (() => new Date()) }),
+  delivery = createDingtalkDelivery({ clock: clock || (() => new Date()), env: process.env }),
+  dingtalkAuth = createDingtalkAuth({ clock: clock || (() => new Date()) })
 } = {}) {
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error('无效的端口。');
   const network = networkConfiguration({ host, publicOrigin, tlsKey, tlsCert, allowDemoPassword });
@@ -682,6 +709,8 @@ async function startServer({
   network.clock = clock || (() => new Date());
   network.reminderIntervalMs = reminderIntervalMs;
   network.integrations = integrations;
+  network.delivery = delivery;
+  network.dingtalkAuth = dingtalkAuth;
   mkdirSync(dataDirectory, { recursive: true });
   const data = createData({ databasePath: path.join(dataDirectory, 'ward-round.sqlite'), passwords, clock, lateGrantHours });
   let media;

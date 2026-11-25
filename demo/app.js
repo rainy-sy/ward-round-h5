@@ -73,6 +73,10 @@
         source: 'rule'
       };
     },
+    async transcribe(attachmentId) {
+      if (!remote) throw new Error('本地演示模式没有转写服务，请手工填写原文。');
+      return store.transcribe(attachmentId);
+    },
     go(view, params = {}) {
       const query = new URLSearchParams();
       for (const [key, value] of Object.entries(params)) {
@@ -205,7 +209,8 @@
         message.hidden = true;
         dingtalkButton.disabled = true;
         try {
-          const { url } = await store.dingtalkAuthUrl();
+          const { url, state } = await store.dingtalkAuthUrl(window.location.hash.slice(1).split('?')[0] || 'home');
+          try { window.sessionStorage.setItem('ward-round-dingtalk-state', state); } catch { /* 无痕模式下没有会话存储也能继续。 */ }
           window.location.assign(url);
         } catch (error) {
           showError(error.message);
@@ -223,12 +228,20 @@
   }
 
   async function handleDingtalkCallback() {
-    const code = new URLSearchParams(window.location.search).get('code') || new URLSearchParams(window.location.hash.split('?')[1] || '').get('code');
+    const query = new URLSearchParams(window.location.search);
+    const hashQuery = new URLSearchParams(window.location.hash.split('?')[1] || '');
+    const code = query.get('code') || hashQuery.get('code');
     if (!code || !remote) return;
+    let storedState = '';
+    try {
+      storedState = window.sessionStorage.getItem('ward-round-dingtalk-state') || '';
+      window.sessionStorage.removeItem('ward-round-dingtalk-state');
+    } catch { /* 无痕模式下按网址里的 state 校验。 */ }
+    const state = query.get('state') || hashQuery.get('state') || storedState;
     sessionReady = false;
     render();
     try {
-      const { user } = await store.dingtalkLogin(code);
+      const { user } = await store.dingtalkLogin(code, state);
       sessionUser = user;
       signInMessage = '';
     } catch (error) {

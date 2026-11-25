@@ -268,7 +268,8 @@ body:not([data-view="home"]) .topbar { display: none; }
 .record-link .pill { max-width: 110px; white-space: normal; }
 .record-link-body { display: grid; gap: 2px; min-width: 0; flex: 1; }
 .record-link-body strong { overflow-wrap: anywhere; font-size: 14px; }
-.record-link-detail { font-size: 12px; color: var(--muted); }
+.record-link-detail { font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+.record-list-end { height: 1px; }
 .history-card > .record-link + .record-link { margin-top: 8px; }
 .record-cards { display: grid; gap: 10px; }
 .paged-records { display: grid; gap: 10px; }

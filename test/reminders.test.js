@@ -364,3 +364,77 @@ test('跨北京时间午夜按提醒日期匹配，提前日和任务日分别�
   assert.equal(new Set(jobs.map(job => job.id)).size, 2);
   assert.ok(jobs.every(job => job.status === 'pending' && job.channelStatus === 'unconfigured'));
 });
+
+test('工作通知按钉钉员工 ID 投递，回执确认后标记已发送', async () => {
+  const deliveries = [];
+  const f = memoryReminders({
+    factory: options => createReminders({ ...options, directoryFor: id => (id === 'staff' ? 'ding-staff' : '') })
+  });
+  teachingReminder(f, { at: '00:01', offsetDays: 0 });
+  const created = f.reminders.run(f.admin).created;
+  assert.equal(created, 1);
+
+  const delivery = {
+    configured: true,
+    async send(job) { deliveries.push(job); return '9001'; },
+    async result() { return { status: 'sent' }; }
+  };
+  const first = await f.reminders.deliver(f.admin, delivery);
+  assert.equal(deliveries.length, 1);
+  assert.equal(deliveries[0].recipient, 'ding-staff');
+  assert.equal(first.channelStatus, 'configured');
+  assert.equal(first.submitted, 1);
+  let job = f.read().notificationJobs[0];
+  assert.equal(job.status, 'submitted');
+  assert.equal(job.channelStatus, 'processing');
+  assert.equal(job.providerTaskId, '9001');
+  assert.equal(job.reason, '钉钉已受理，等待发送结果。');
+
+  f.setTime('2026-11-18T09:01:00+08:00');
+  const second = await f.reminders.deliver(f.admin, delivery);
+  assert.equal(second.sent, 1);
+  job = f.read().notificationJobs[0];
+  assert.equal(job.status, 'sent');
+  assert.equal(job.reason, '钉钉回执确认已发送。');
+});
+
+test('未绑定钉钉员工 ID 时保留站内提醒，不发起投递', async () => {
+  const f = memoryReminders({ factory: options => createReminders({ ...options, directoryFor: () => '' }) });
+  teachingReminder(f, { at: '00:01', offsetDays: 0 });
+  f.reminders.run(f.admin);
+  let attempts = 0;
+  const result = await f.reminders.deliver(f.admin, {
+    configured: true,
+    async send() { attempts++; return '9001'; },
+    async result() { return { status: 'sent' }; }
+  });
+  assert.equal(attempts, 0);
+  assert.equal(result.submitted, 0);
+  const job = f.read().notificationJobs[0];
+  assert.equal(job.status, 'pending');
+  assert.equal(job.channelStatus, 'unbound');
+  assert.match(job.reason, /尚未绑定钉钉员工 ID/);
+});
+
+test('钉钉投递失败时按尝试次数重试，用尽后标记失败', async () => {
+  const f = memoryReminders({ factory: options => createReminders({ ...options, directoryFor: () => 'ding-staff' }) });
+  teachingReminder(f, { at: '00:01', offsetDays: 0 });
+  f.reminders.run(f.admin);
+  let attempts = 0;
+  const delivery = {
+    configured: true,
+    async send() { attempts++; throw Object.assign(new Error('钉钉接口退回请求'), { disposition: 'retry' }); },
+    async result() { return { status: 'sent' }; }
+  };
+  let clock = Date.parse('2026-11-18T09:00:00+08:00');
+  for (let round = 0; round < 3; round++) {
+    clock += 10 * 60 * 1000;
+    f.setTime(new Date(clock).toISOString());
+    await f.reminders.deliver(f.admin, delivery);
+  }
+  assert.equal(attempts, 3);
+  const job = f.read().notificationJobs[0];
+  assert.equal(job.status, 'failed');
+  assert.equal(job.channelStatus, 'failed');
+  assert.match(job.reason, /钉钉接口退回请求/);
+});

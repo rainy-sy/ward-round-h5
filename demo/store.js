@@ -51,6 +51,10 @@
     return record.teacherName || (state.teachers || []).find(item => item.id === record.teacherId)?.name || '';
   }
 
+  function recordReporterName(state, record) {
+    return record.reporterName || (state.users || []).find(item => item.id === record.userId)?.name || '';
+  }
+
   function recordTeacherOptions(state, deptId) {
     const options = new Map((state.teachers || []).filter(item => !deptId || item.deptId === deptId)
       .map(item => [item.id, item]));
@@ -520,6 +524,7 @@
         teacherId: teacher.id,
         teacherName: teacher.name,
         userId: actor.id,
+        reporterName: actor.name,
         topic,
         activityTypeId: input.type === 'other' ? input.activityTypeId : null,
         participants,
@@ -582,6 +587,7 @@
     types: Object.freeze(Object.keys(labels)),
     statusInfo,
     recordTeacherName,
+    recordReporterName,
     recordTeacherOptions,
     recordTeacherCount,
     activityPlanProgress,

@@ -376,12 +376,13 @@
     if (params.edit === '1' && app.remote && !record.voidedAt) return renderRecordEdit(host, record, state, app, recordQuery);
     const task = state.tasks.find(item => item.id === record.taskId);
     const memo = record.memo || {};
+    const audioAttachments = (record.attachments || []).filter(item => /^audio\//.test(item.type || ''));
     const memoStatus = { draft: '草稿', confirmed: '已确认' };
     const facts = [
       ['科室', name(state.departments, record.deptId)],
       ['活动日期', record.date],
       ['带教教师', RoundStore.recordTeacherName(state, record) || '—'],
-      ['上报人', name(state.users, record.userId)],
+      ['上报人', RoundStore.recordReporterName(state, record) || name(state.users, record.userId)],
       ['提交时间', when(record.submittedAt)],
       ...(task?.source === 'temporary' ? [['任务来源', '临时任务 · ' + task.title]] : []),
       ...(record.type === 'other' ? [
@@ -402,11 +403,14 @@
       + '<section class="card"><h2>现场材料</h2><div id="record-media"></div></section>'
       + '<section class="card"><div class="card-head"><h2>纪要</h2><span class="pill '
       + (memo.status === 'confirmed' ? 'green' : 'gray') + '">' + (memoStatus[memo.status] || '未填写') + '</span></div>'
-      + '<p class="muted">支持手工录入原文、按标点整理及确认。自动转写和 AI 总结需接入院方服务。</p>'
+      + '<p class="muted">录音可一键转写为文字，再整理成纪要草稿；未接入转写服务时直接手工填写。</p>'
       + '<form id="memo-form" class="stack">'
       + '<label class="field"><span>会议原文或口述整理</span><textarea name="transcript" rows="4" maxlength="8000" placeholder="粘贴文字或填写讨论要点">'
       + app.escape(memo.transcript) + '</textarea></label>'
-      + '<div><button type="button" class="btn secondary" data-draft>整理成纪要草稿</button></div>'
+      + '<div class="form-actions">' + audioAttachments.map((attachment, index) =>
+        '<button type="button" class="btn secondary" data-transcribe="' + app.escape(attachment.id) + '">转写录音'
+        + (audioAttachments.length > 1 ? ' ' + (index + 1) : '') + '</button>').join('')
+      + '<button type="button" class="btn secondary" data-draft>整理成纪要草稿</button></div>'
       + '<label class="field"><span>纪要正文</span><textarea name="text" rows="6" maxlength="10000" placeholder="可直接编写，也可根据原文生成草稿">'
       + app.escape(memo.text) + '</textarea></label>'
       + (memo.status === 'confirmed' ? '<p class="muted">确认人 ' + app.escape(name(state.users, memo.updatedBy))
@@ -435,6 +439,23 @@
     function showError(text) {
       message.textContent = text;
       message.hidden = false;
+    }
+    for (const button of form.querySelectorAll('[data-transcribe]')) {
+      button.onclick = async () => {
+        const target = form.elements.transcript;
+        if (target.value.trim()) return showError('原文已有内容，清空后可重新转写。');
+        button.disabled = true;
+        message.hidden = true;
+        try {
+          const { transcript } = await app.transcribe(button.dataset.transcribe);
+          target.value = transcript;
+          if (typeof app.toast === 'function') app.toast('已转写录音，请核对文字后整理成纪要。');
+        } catch (error) {
+          showError(error.message);
+        } finally {
+          button.disabled = false;
+        }
+      };
     }
     form.querySelector('[data-draft]').onclick = async event => {
       const transcript = form.elements.transcript.value.trim();

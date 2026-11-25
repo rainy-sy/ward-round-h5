@@ -274,7 +274,7 @@ function buildWorkbook(options) {
     detail.push([record.id, record.date, named(state.departments, record.deptId), RoundStore.recordTeacherName(state, record) || record.teacherId || '',
       labels[record.type], record.type === 'other' ? named(state.activityTypes, record.activityTypeId) : '',
       record.topic, Array.isArray(record.participants) ? record.participants.join('、') : record.participants,
-      named(state.users, record.userId), chinaTime(record.submittedAt), record.notes,
+      RoundStore.recordReporterName(state, record) || record.userId, chinaTime(record.submittedAt), record.notes,
       ({ draft: '草稿', confirmed: '已确认' })[record.memo?.status] || '未填写',
       record.memo?.transcript, record.memo?.text, record.attachments?.length || 0, record.taskId]);
   }
@@ -343,7 +343,7 @@ function buildRecordHtml({ record, state, baseUrl, attachmentLinks }) {
   const facts = [
     ['记录编号', source.id], ['教学活动', labels[source.type] || source.type], ['活动日期', source.date],
     ['科室', named(state.departments, source.deptId)], ['带教教师', RoundStore.recordTeacherName(state, source) || source.teacherId || ''],
-    ['上报人', named(state.users, source.userId)], ['提交时间', chinaTime(source.submittedAt)],
+    ['上报人', RoundStore.recordReporterName(state, source) || source.userId], ['提交时间', chinaTime(source.submittedAt)],
     ['状态', source.voidedAt ? '已撤销' : source.completion === 'late' ? '补报完成' : '已上报'],
     ['参与人员', Array.isArray(source.participants) ? source.participants.join('、') : source.participants],
   ];
@@ -415,7 +415,7 @@ function buildRecordArchive({ record, state, attachments }) {
       ...source,
       departmentName: named(state.departments, source.deptId),
       teacherName: RoundStore.recordTeacherName(state, source) || source.teacherId || '',
-      uploaderName: named(state.users, source.userId),
+      uploaderName: RoundStore.recordReporterName(state, source) || source.userId,
       activityTypeName: source.type === 'other' ? named(state.activityTypes, source.activityTypeId) : '',
     },
     attachments: manifest,

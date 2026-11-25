@@ -6,6 +6,7 @@ const http = require('node:http');
 const test = require('node:test');
 const { startServer, networkConfiguration } = require('../server');
 const { createIntegrations } = require('../backend/integrations');
+const zlib = require('node:zlib');
 
 const passwords = {
   admin: 'server-test-admin',
@@ -13,6 +14,47 @@ const passwords = {
   'teacher3': 'server-test-pediatrics',
   'teacher2': 'server-test-surgery'
 };
+function crc32(buffer) {
+  let crc = 0xffffffff;
+  for (const byte of buffer) {
+    crc ^= byte;
+    for (let bit = 0; bit < 8; bit++) crc = (crc >>> 1) ^ (0xedb88320 & -(crc & 1));
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+function pngChunk(type, data) {
+  const length = Buffer.alloc(4);
+  length.writeUInt32BE(data.length);
+  const body = Buffer.concat([Buffer.from(type, 'ascii'), data]);
+  const crc = Buffer.alloc(4);
+  crc.writeUInt32BE(crc32(body));
+  return Buffer.concat([length, body, crc]);
+}
+
+function solidPng(size = 96) {
+  const raw = Buffer.alloc((size * 3 + 1) * size);
+  for (let y = 0; y < size; y++) {
+    const row = y * (size * 3 + 1);
+    for (let x = 0; x < size; x++) {
+      raw[row + 1 + x * 3] = 210;
+      raw[row + 2 + x * 3] = 40;
+      raw[row + 3 + x * 3] = 40;
+    }
+  }
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(size, 0);
+  header.writeUInt32BE(size, 4);
+  header[8] = 8;
+  header[9] = 2;
+  return Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    pngChunk('IHDR', header),
+    pngChunk('IDAT', zlib.deflateSync(raw)),
+    pngChunk('IEND', Buffer.alloc(0))
+  ]);
+}
+
 const close = server => new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
 
 function rawRequest(address, options) {
@@ -249,7 +291,8 @@ test('钉钉绑定映射可用，未绑定身份被拒绝登录', async t => {
     env: {
       WARD_ROUND_DINGTALK_APP_KEY: 'k',
       WARD_ROUND_DINGTALK_APP_SECRET: 's',
-      WARD_ROUND_DINGTALK_CORP_ID: 'c'
+      WARD_ROUND_DINGTALK_CORP_ID: 'c',
+      WARD_ROUND_DINGTALK_REDIRECT_URI: 'https://ward.example.test/'
     },
     fetchImpl: async (url) => {
       if (url.includes('gettoken')) return new Response(JSON.stringify({ errcode: 0, access_token: 't' }));
@@ -261,7 +304,14 @@ test('钉钉绑定映射可用，未绑定身份被拒绝登录', async t => {
   await admin.login('admin');
 
   const visitor = client(server);
-  assert.equal((await visitor.request('POST', '/api/integrations/dingtalk/login', { code: 'any' })).status, 403);
+  // 回调必须带上本次扫码下发的 state，否则视为伪造链接。
+  assert.equal((await visitor.request('POST', '/api/integrations/dingtalk/login', { code: 'any' })).status, 400);
+  const auth = await (await visitor.request('GET', '/api/integrations/dingtalk/auth-url?route=teaching')).json();
+  assert.match(auth.url, /state=/);
+  assert.equal((await visitor.request('POST', '/api/integrations/dingtalk/login',
+    { code: 'any', state: 'a'.repeat(32) })).status, 400);
+  assert.equal((await visitor.request('POST', '/api/integrations/dingtalk/login',
+    { code: 'any', state: auth.state })).status, 403);
 
   assert.equal((await admin.request('POST', '/api/integrations/dingtalk/bindings', { openId: 'open-bound', userId: 'teacher1' })).status, 201);
   const list = await (await admin.request('GET', '/api/integrations/dingtalk/bindings')).json();
@@ -269,7 +319,8 @@ test('钉钉绑定映射可用，未绑定身份被拒绝登录', async t => {
   assert.equal(list.bindings[0].name, '李老师');
 
   currentOpenId = 'open-bound';
-  const granted = await visitor.request('POST', '/api/integrations/dingtalk/login', { code: 'any' });
+  const second = await (await visitor.request('GET', '/api/integrations/dingtalk/auth-url')).json();
+  const granted = await visitor.request('POST', '/api/integrations/dingtalk/login', { code: 'any', state: second.state });
   assert.equal(granted.status, 200);
   const me = await (await visitor.request('GET', '/api/session')).json();
   assert.equal(me.user.id, 'teacher1');
@@ -312,4 +363,31 @@ test('教务管理员可以代科室新建记录，跨科室仍被拒绝', async
     topic: '科室人员越权', requestId: 'staff-cross-dept'
   });
   assert.equal(staffCross.status, 403);
+});
+
+test('录音转写只接受已上传的音频附件', async t => {
+  const png = solidPng();
+  const { server } = await setup(t);
+  const root = 'http://127.0.0.1:' + server.address().port;
+  const staff = client(server);
+  const session = await staff.login('teacher1');
+  const cookie = session.headers.get('set-cookie').split(';')[0];
+  const state = await (await staff.request('GET', '/api/state')).json();
+  const teacher = state.teachers.find(item => item.deptId === 'medicine' && item.active !== false);
+
+  assert.equal((await fetch(root + '/api/integrations/transcribe', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ attachmentId: 'upload-x' })
+  })).status, 401, '未登录不得调用转写');
+
+  const uploaded = await rawRequest(root + '/api/attachments', {
+    method: 'POST',
+    headers: { Cookie: cookie, 'Content-Type': 'image/png', 'X-Filename': encodeURIComponent('查房现场.png'),
+      'X-Teacher-Id': teacher.id },
+    body: png
+  });
+  assert.equal(uploaded.status, 201, await uploaded.clone().text());
+  const attachment = await uploaded.json();
+
+  assert.equal((await staff.request('POST', '/api/integrations/transcribe', { attachmentId: attachment.id })).status, 400);
+  assert.equal((await staff.request('POST', '/api/integrations/transcribe', { attachmentId: 'upload-missing' })).status, 404);
 });

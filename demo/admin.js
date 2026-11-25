@@ -515,8 +515,8 @@
   }
 
   const integrationLabels = {
-    dingtalk: '钉钉免登', transcribe: 'AI 语音转写',
-    summarize: 'AI 纪要总结', notify: '钉钉工作通知'
+    dingtalk: '钉钉扫码登录', transcribe: 'AI 语音转写',
+    summarize: 'AI 纪要总结', notify: '钉钉群机器人', notifyUser: '钉钉工作通知（个人）'
   };
 
   async function renderIntegrations(root, app, alive) {
@@ -527,7 +527,7 @@
     card.append(summary);
     const body = element('div', 'admin-section-body stack');
     card.append(body);
-    body.append(element('p', 'muted', '四个对接通道的代码与入口均已就绪。标注"待接入"的通道无需开发，配置对应环境变量或账号后即可启用。'));
+    body.append(element('p', 'muted', '五个对接通道的代码与入口均已就绪。标注"待接入"的通道无需开发，配置对应环境变量或账号后即可启用。'));
     root.append(card);
 
     let status;

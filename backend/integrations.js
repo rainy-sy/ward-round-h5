@@ -24,6 +24,13 @@ function ruleDraft(topic, transcript) {
   return '教学主题\n' + text(topic) + '\n\n讨论记录\n' + points.map(p => '• ' + p).join('\n');
 }
 
+function validDingtalkRedirect(value) {
+  try {
+    const redirect = new URL(value);
+    return redirect.protocol === 'https:' && !redirect.username && !redirect.password && !redirect.hash;
+  } catch { return false; }
+}
+
 function createIntegrations({
   env = process.env,
   fetchImpl = (...args) => fetch(...args),
@@ -56,7 +63,8 @@ function createIntegrations({
   };
 
   const ready = {
-    dingtalk: Boolean(config.dingtalk.appKey && config.dingtalk.appSecret && config.dingtalk.corpId),
+    dingtalk: Boolean(config.dingtalk.appKey && config.dingtalk.appSecret && config.dingtalk.corpId
+      && validDingtalkRedirect(config.dingtalk.redirectUri)),
     transcribe: Boolean(config.transcribe.url),
     summarize: Boolean(config.summarize.url),
     notify: Boolean(config.notify.webhook)
@@ -67,7 +75,8 @@ function createIntegrations({
       dingtalk: {
         configured: ready.dingtalk,
         mode: ready.dingtalk ? 'dingtalk' : 'local-password',
-        detail: ready.dingtalk ? '钉钉免登已配置，可用钉钉扫码登录。' : '未配置钉钉应用，当前使用账号密码登录。',
+        detail: ready.dingtalk ? '扫码登录参数已填写。请使用企业测试账号验证回调地址和身份绑定。'
+          : '使用账号密码登录。配置钉钉应用参数和 HTTPS 回调地址后可进行扫码联调。',
         required: ['WARD_ROUND_DINGTALK_APP_KEY', 'WARD_ROUND_DINGTALK_APP_SECRET',
           'WARD_ROUND_DINGTALK_CORP_ID', 'WARD_ROUND_DINGTALK_REDIRECT_URI']
       },
@@ -86,7 +95,7 @@ function createIntegrations({
       notify: {
         configured: ready.notify,
         mode: ready.notify ? 'dingtalk' : 'queue-only',
-        detail: ready.notify ? '钉钉工作通知已配置，提醒队列可真实发送。' : '未配置通知通道，提醒只进入待接入队列，不发送消息。',
+        detail: ready.notify ? '群机器人已配置，可发送群内提醒和测试消息。' : '未配置群机器人，群内提醒不会发送。',
         required: ['WARD_ROUND_DINGTALK_WEBHOOK']
       }
     };
@@ -122,7 +131,7 @@ function createIntegrations({
       response_type: 'code',
       scope: 'snsapi_login',
       state,
-      redirect_uri: config.dingtalk.redirectUri || ''
+      redirect_uri: config.dingtalk.redirectUri
     });
     return {
       state,

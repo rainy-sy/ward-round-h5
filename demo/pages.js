@@ -125,13 +125,13 @@
     const detail = [
       nameOf(state.departments, record.deptId),
       app.escape(RoundStore.recordTeacherName(state, record) || '教师未填'),
-      record.userId ? `上报人 ${nameOf(state.users, record.userId, '未知')}` : '',
+      record.userId ? `上报人 ${record.reporterName ? app.escape(record.reporterName) : nameOf(state.users, record.userId, '未知')}` : '',
       showDate ? app.escape(app.fmtDate(record.date)) : ''
     ].filter(Boolean).join(' · ');
     return `<button type="button" class="record-link" data-action="record" data-value="${app.escape(record.id)}">
       <span class="record-link-body"><strong>${app.escape(record.topic || '查房记录')}</strong>
-      <span class="record-link-detail">${detail}</span></span>
-      ${record.memo?.text || record.memo?.transcript ? `<span class="muted">${app.escape((record.memo.text || record.memo.transcript).slice(0, 100))}</span>` : ''}
+      <span class="record-link-detail">${detail}</span>${RoundLists.recordExcerpts(record).map(([label, text]) =>
+        `<span class="record-link-detail">${app.escape(label)} · ${app.escape(text.slice(0, 100))}</span>`).join('')}</span>
       ${ownLabel}${classification}${icon('right', 16)}
     </button>`;
   }
@@ -147,16 +147,16 @@
       record.unscheduled ? '<span class="pill amber">非查房日</span>' : '',
       type ? `<span class="pill violet">${app.escape(type.name)}</span>` : ''
     ].filter(Boolean).join('');
-    const summary = (record.memo?.text || record.memo?.transcript || '').trim().replace(/\s+/g, ' ');
+    const excerpts = RoundLists.recordExcerpts(record);
     return `<button type="button" class="record-card" data-action="record" data-value="${app.escape(record.id)}">
       <span class="rc-head"><span class="rc-dept">${nameOf(state.departments, record.deptId)}${tags}</span></span>
       <span class="rc-info">
         <span class="ri-label">带教教师</span><span class="ri-value">${app.escape(RoundStore.recordTeacherName(state, record) || '未填写')}</span>
         ${showDate ? `<span class="ri-label">查房日期</span><span class="ri-value">${app.escape(record.date)}</span>` : ''}
-        <span class="ri-label">上报人</span><span class="ri-value">${nameOf(state.users, record.userId, '未知')}</span>
+        <span class="ri-label">上报人</span><span class="ri-value">${record.reporterName ? app.escape(record.reporterName) : nameOf(state.users, record.userId, '未知')}</span>
       </span>
       <span class="rc-topic">主题：${app.escape(record.topic || '未填写')}</span>
-      ${summary ? `<span class="rc-ai"><span class="ai-label">✨ AI总结</span><span class="ai-text">${app.escape(summary.slice(0, 160))}</span></span>` : ''}
+      ${excerpts.map(([label, text]) => `<span class="rc-ai"><span class="ai-label">${app.escape(label)}</span><span class="ai-text">${app.escape(text.slice(0, 160))}</span></span>`).join('')}
     </button>`;
   }
 
@@ -170,7 +170,7 @@
     const app = currentApp;
     const status = taskStatus(task, state);
     const actor = app.actor();
-    return actor?.role === 'staff' && allowedDepartment(actor, task.deptId) && (
+    return (actor?.role === 'admin' || (actor?.role === 'staff' && allowedDepartment(actor, task.deptId))) && (
       ['due', 'grace'].includes(status)
       || (status === 'overdue' && (task.type === 'other' || (task.type === 'teaching' && lateGrant(task, state))))
       || (task.type === 'bedside' && status === 'done' && task.week === weekStart(app.today()))
@@ -518,7 +518,7 @@
       </div>
       ${canReport ? `<div class="calendar-primary">${button(icon('plus', 16) + newLabel, 'new-report', view, 'primary')}</div>` : ''}
       <section class="card calendar-card">${calendar(selected, today, state, monthly, tasks)}
-        ${legend(['waiting', 'due', 'done', 'overdue'])}</section>
+        ${legend(isOther ? ['waiting', 'due', 'done', 'late', 'overdue'] : ['waiting', 'due', 'done', 'overdue'])}</section>
       ${pendingTasks.length ? `<section class="card"><div class="card-head"><h2>本月临时待办</h2><span class="record-hint">按日期顺序</span></div><div class="task-list">
         ${pendingTasks.map(task => taskRow(task, state, true)).join('')}</div></section>` : ''}
       <section class="card history-card">

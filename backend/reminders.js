@@ -6,6 +6,11 @@ const RoundStore = require('../demo/store');
 const queueLimit = 5000;
 const channelReason = '尚未配置钉钉工作通知';
 const retentionPolicy = '最多保留 5000 条，优先淘汰往日最旧记录；当日达到上限后停止新增。';
+const deliveryBatch = 8;
+const pollDelay = 30000;
+const receiptLimit = 30 * 60000;
+const sendLease = 2 * 60000;
+const maxAttempts = 3;
 
 function fail(status, message) {
   throw Object.assign(new Error(message), { status });
@@ -31,7 +36,7 @@ function jobKey(job) {
 }
 
 function createReminders({
-  read, write, adminWrite, userFor, auditEntry, clock = () => new Date(), prepareTasks = () => {}
+  read, write, adminWrite, userFor, auditEntry, clock = () => new Date(), prepareTasks = () => {}, directoryFor = () => ''
 }) {
   const statusStore = RoundStore.create({}, clock);
 
@@ -134,6 +139,15 @@ function createReminders({
     return timestamp >= cutoff ? '任务上报期限已结束' : '';
   }
 
+  function obsoleteJob(state, job, task, rule, recipient, timestamp) {
+    const invalid = taskContext(state, task, timestamp);
+    if (invalid) return invalid;
+    if (!rule?.enabled || rule.type !== task.type || (rule.deptId && rule.deptId !== task.deptId)
+        || reminderDate(rule, task) !== job.reminderDate) return '提醒规则已停用或已调整';
+    if (!eligibleUser(state, recipient, task)) return '接收人员已停用或应用权限已变更';
+    return '';
+  }
+
   function run(actor) {
     return adminWrite(actor, () => {
       const user = userFor(actor);
@@ -149,12 +163,7 @@ function createReminders({
       for (const job of state.notificationJobs.filter((item) => item.status === 'pending')) {
         const task = taskById.get(job.taskId);
         const rule = ruleById.get(job.ruleId);
-        const invalidTask = taskContext(state, task, timestamp);
-        let reason = invalidTask;
-        if (!reason && (!rule?.enabled || rule.type !== task.type
-            || (rule.deptId && rule.deptId !== task.deptId)
-            || reminderDate(rule, task) !== job.reminderDate)) reason = '提醒规则已停用或已调整';
-        if (!reason && !eligibleUser(state, userById.get(job.userId), task)) reason = '接收人员已停用或应用权限已变更';
+        const reason = obsoleteJob(state, job, task, rule, userById.get(job.userId), timestamp);
         if (reason) {
           cancel(job, reason, timestamp);
           cancelled++;
@@ -214,7 +223,116 @@ function createReminders({
     });
   }
 
-  return { saveReminder, run };
+  function claim(actor) {
+    return adminWrite(actor, () => {
+      const state = currentState();
+      const timestamp = now();
+      const tasks = new Map((state.tasks || []).map(task => [task.id, task]));
+      const rules = new Map(state.reminderRules.map(rule => [rule.id, rule]));
+      const users = new Map((state.users || []).map(user => [user.id, user]));
+      const departments = new Map((state.departments || []).map(dept => [dept.id, dept.name]));
+      const jobs = [];
+      let changed = false;
+      for (const job of state.notificationJobs) {
+        if (job.status === 'sending' && timestamp >= Date.parse(job.attemptedAt) + sendLease) {
+          setUnconfirmed(job, '发送中断，未收到可确认的钉钉回执。');
+          changed = true;
+        }
+        if (job.status === 'submitted' && timestamp >= Date.parse(job.acceptedAt) + receiptLimit) {
+          setUnconfirmed(job, '暂未取得钉钉发送结果，已停止自动查询。');
+          changed = true;
+        }
+        if (jobs.length >= deliveryBatch || (job.nextAttemptAt && timestamp < Date.parse(job.nextAttemptAt))) continue;
+        if (job.status === 'submitted') {
+          job.nextAttemptAt = new Date(timestamp + pollDelay).toISOString();
+          jobs.push({ id: job.id, attemptId: job.attemptId, taskId: job.providerTaskId, recipient: job.providerRecipient });
+          changed = true;
+        } else if (job.status === 'pending') {
+          const task = tasks.get(job.taskId);
+          const obsolete = obsoleteJob(state, job, task, rules.get(job.ruleId), users.get(job.userId), timestamp);
+          if (obsolete) {
+            cancel(job, obsolete, timestamp);
+            changed = true;
+            continue;
+          }
+          const recipient = directoryFor(job.userId);
+          if (!recipient) {
+            if (job.channelStatus !== 'unbound') {
+              Object.assign(job, { channelStatus: 'unbound', reason: '接收人员尚未绑定钉钉员工 ID。' });
+              changed = true;
+            }
+            continue;
+          }
+          const type = task.type === 'bedside' ? '床头带教' : '教学查房';
+          const message = `${departments.get(job.deptId) || '本科室'}有一项${type}任务（计划日期 ${task.date}）。请在医院教学查房系统查看待办。`;
+          Object.assign(job, { status: 'sending', channelStatus: 'sending', attemptId: randomUUID(),
+            attemptedAt: new Date(timestamp).toISOString(), attempts: (job.attempts || 0) + 1, reason: '' });
+          jobs.push({ id: job.id, attemptId: job.attemptId, recipient, message });
+          changed = true;
+        }
+      }
+      if (changed) write(state);
+      return jobs;
+    });
+  }
+
+  function setUnconfirmed(job, reason) {
+    Object.assign(job, { status: 'unconfirmed', channelStatus: 'unconfirmed', reason });
+  }
+
+  function recordDelivery(actor, claimed, result) {
+    return adminWrite(actor, () => {
+      const state = currentState();
+      const job = state.notificationJobs.find(item => item.id === claimed.id && item.attemptId === claimed.attemptId);
+      if (!job || !['sending', 'submitted'].includes(job.status)) return;
+      const timestamp = now();
+      const checkedAt = new Date(timestamp).toISOString();
+      if (result.status === 'accepted') {
+        Object.assign(job, { status: 'submitted', channelStatus: 'processing', providerTaskId: result.taskId,
+          providerRecipient: claimed.recipient, acceptedAt: checkedAt, reason: '钉钉已受理，等待发送结果。',
+          nextAttemptAt: new Date(timestamp + pollDelay).toISOString() });
+      } else if (result.status === 'sent') {
+        Object.assign(job, { status: 'sent', channelStatus: 'sent', sentAt: checkedAt, reason: '钉钉回执确认已发送。' });
+      } else if (result.status === 'processing') {
+        job.reason = result.reason || '钉钉已受理，等待发送结果。';
+      } else if (result.status === 'uncertain') {
+        setUnconfirmed(job, result.reason);
+      } else if (result.status === 'retry' && job.attempts < maxAttempts) {
+        Object.assign(job, { status: 'pending', channelStatus: 'retry', reason: result.reason,
+          nextAttemptAt: new Date(timestamp + pollDelay * (2 ** (job.attempts - 1))).toISOString() });
+        delete job.providerTaskId;
+        delete job.providerRecipient;
+      } else {
+        Object.assign(job, { status: 'failed', channelStatus: 'failed', reason: result.reason });
+      }
+      write(state);
+    });
+  }
+
+  async function deliver(actor, delivery) {
+    if (!delivery.configured) return {};
+    const jobs = claim(actor);
+    const outcomes = await Promise.all(jobs.map(async job => {
+      let result;
+      try {
+        result = job.taskId ? await delivery.result(job)
+          : { status: 'accepted', taskId: await delivery.send(job) };
+      } catch (cause) {
+        result = { status: job.taskId ? 'processing' : (cause.disposition || 'uncertain'),
+          reason: cause.disposition ? cause.message : '服务暂未返回可确认的发送结果。' };
+      }
+      recordDelivery(actor, job, result);
+      return result.status;
+    }));
+    const current = currentState().notificationJobs;
+    return {
+      channelStatus: 'configured', pending: current.filter(job => job.status === 'pending').length,
+      submitted: outcomes.filter(status => status === 'accepted').length,
+      sent: outcomes.filter(status => status === 'sent').length
+    };
+  }
+
+  return { saveReminder, run, deliver };
 }
 
 module.exports = { createReminders };

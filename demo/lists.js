@@ -1,13 +1,32 @@
 (function (global) {
   'use strict';
+  function recordExcerpts(record) {
+    const automatic = record.ai || {};
+    const memo = record.memo || {};
+    return [
+      ['AI 转写', automatic.transcript],
+      [automatic.summarySource === 'rule' ? '规则摘要' : 'AI 总结', automatic.summary],
+      ['现场原文', memo.transcript],
+      [memo.status === 'confirmed' ? '已确认纪要' : '纪要', memo.text]
+    ].filter(([, value]) => value?.trim()).map(([label, value]) => [label, value.trim().replace(/\s+/g, ' ')]);
+  }
+
   function render(host, { app, query, records = [], row, pageSize = 20, onRecord = id => app.go('record', { id }) }) {
     let disposed = false, busy = false, page = 1, shown = [], total = 0, generation = 0;
     const body = document.createElement('div');
     const controls = document.createElement('div');
     const notice = document.createElement('p');
+    const end = document.createElement('div');
+    end.className = 'record-list-end';
+    end.hidden = true;
+    end.setAttribute('aria-hidden', 'true');
     body.className = 'paged-records'; controls.className = 'form-actions'; notice.className = 'muted';
     notice.setAttribute('role', 'status');
-    host.replaceChildren(body, notice, controls);
+    host.replaceChildren(body, notice, controls, end);
+    const observer = typeof global.IntersectionObserver === 'function' ? new global.IntersectionObserver(entries => {
+      if (!busy && !end.hidden && entries.some(entry => entry.isIntersecting)) load(page + 1, true);
+    }) : null;
+    observer?.observe(end);
     function button(label, operation, disabled) {
       const node = document.createElement('button');
       node.type = 'button'; node.className = 'btn secondary'; node.textContent = label;
@@ -17,6 +36,7 @@
       body.innerHTML = shown.length ? shown.map(record => row(record)).join('') : '<p class="empty">暂无符合条件的有效记录。</p>';
       notice.textContent = total ? `共 ${total} 条，当前显示 ${shown.length} 条，第 ${page} 页` : '';
       controls.hidden = total === 0;
+      end.hidden = page * pageSize >= total;
       controls.replaceChildren(
         button('上一页', () => load(page - 1), page <= 1),
         button('下一页', () => load(page + 1), page * pageSize >= total),
@@ -40,6 +60,7 @@
         if (disposed || !app.isCurrent()) return;
         busy = false;
         if (app.handleError(error)) return;
+        end.hidden = true;
         notice.textContent = error.message || '记录加载失败，请重试。';
         controls.replaceChildren(button('重试', () => load(nextPage, append), false));
       }
@@ -51,7 +72,7 @@
       onRecord(target.dataset.record || target.dataset.value);
     };
     load(1);
-    return () => { disposed = true; generation++; body.onclick = null; };
+    return () => { disposed = true; generation++; body.onclick = null; observer?.disconnect(); };
   }
-  global.RoundLists = { render };
+  global.RoundLists = { render, recordExcerpts };
 })(globalThis);

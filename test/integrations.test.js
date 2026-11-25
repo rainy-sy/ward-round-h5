@@ -89,10 +89,20 @@ test('钉钉免登生成授权地址并用 code 换取 openId', async () => {
 
 test('钉钉凭证被拒绝时返回明确错误', async () => {
   const integrations = createIntegrations({
-    env: { WARD_ROUND_DINGTALK_APP_KEY: 'k', WARD_ROUND_DINGTALK_APP_SECRET: 's', WARD_ROUND_DINGTALK_CORP_ID: 'c' },
+    env: { WARD_ROUND_DINGTALK_APP_KEY: 'k', WARD_ROUND_DINGTALK_APP_SECRET: 's', WARD_ROUND_DINGTALK_CORP_ID: 'c',
+      WARD_ROUND_DINGTALK_REDIRECT_URI: 'https://ward.example.test/' },
     fetchImpl: async () => jsonResponse({ errcode: 40001, errmsg: '凭证无效' })
   });
   await assert.rejects(() => integrations.dingtalkIdentity('code'), /凭证无效/);
+});
+
+test('钉钉扫码需要可用的 HTTPS 回调地址', () => {
+  const env = { WARD_ROUND_DINGTALK_APP_KEY: 'k', WARD_ROUND_DINGTALK_APP_SECRET: 's', WARD_ROUND_DINGTALK_CORP_ID: 'c' };
+  for (const redirect of ['', 'http://ward.example.test/', 'https://ward.example.test/#home']) {
+    const integrations = createIntegrations({ env: { ...env, WARD_ROUND_DINGTALK_REDIRECT_URI: redirect } });
+    assert.equal(integrations.status().dingtalk.configured, false);
+    assert.throws(() => integrations.authUrl(), { status: 409 });
+  }
 });
 
 test('AI 转写按 multipart 上传音频并取回文字', async () => {
