@@ -3,14 +3,17 @@ const https = require('node:https');
 const { mkdirSync, readFileSync, createReadStream, statSync } = require('node:fs');
 const { readFile } = require('node:fs/promises');
 const path = require('node:path');
+const { pathToFileURL } = require('node:url');
+const { today, weekStart, addDays } = require('./demo/store');
 const { createData } = require('./backend/data');
 const { createMedia } = require('./backend/media');
-const { buildWorkbook, buildRecordHtml, buildRecordArchive } = require('./backend/export');
+const { buildWorkbook, buildRecordHtml, buildRecordPdfHtml, buildRecordArchive } = require('./backend/export');
+const { renderPdf } = require('./backend/pdf');
 const { createUploads } = require('./backend/uploads');
 const { createBackups } = require('./backend/backup');
 const { createReminderScheduler } = require('./backend/scheduler');
 const { createHttpsRedirectHandler } = require('./backend/redirect');
-const { createIntegrations } = require('./backend/integrations');
+const { createIntegrations, maxTranscriptionBytes } = require('./backend/integrations');
 const { createDingtalkDelivery } = require('./backend/dingtalk-delivery');
 const { createDingtalkAuth } = require('./backend/dingtalk-auth');
 
@@ -228,15 +231,61 @@ function requestHandler(data, media, network) {
     data.authorizeUpload(actor);
     const deptId = input.deptId || actor.deptId;
     const state = data.state(actor);
-    if (!state.departments.some(item => item.id === deptId && item.active !== false)) throw fault(400, '请选择启用的附件所属科室。');
+    const department = state.departments.find(item => item.id === deptId && item.active !== false);
+    if (!department) throw fault(400, '请选择启用的附件所属科室。');
     if (actor.role !== 'admin' && actor.deptId !== deptId) throw fault(403, '当前账号不能上传其他科室的附件。');
     const record = input.recordId && state.records.find(item => item.id === input.recordId && item.deptId === deptId && !item.voidedAt);
     if (input.recordId && !record) throw fault(404, '找不到可更正的记录。');
     const teacher = state.teachers.find(item => item.id === input.teacherId && item.deptId === deptId && item.active !== false);
     const teacherName = (record && record.teacherId === input.teacherId ? record.teacherName : '') || teacher?.name;
     if (/^(image|video)\//.test(input.type) && !teacherName) throw fault(400, '请先选择有效的带教教师再上传图片或视频。');
-    const moment = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', dateStyle: 'short', timeStyle: 'medium', hourCycle: 'h23' }).format(new Date());
-    return { ...input, deptId, watermark: teacherName ? [teacherName, moment, actor.name].join(' · ') : undefined };
+    const moment = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', dateStyle: 'short', timeStyle: 'medium', hourCycle: 'h23' })
+      .format(new Date(network.clock()));
+    return { ...input, deptId, watermark: teacherName ? [teacherName, '上传时间 ' + moment, actor.name, department.name].join('\n') : undefined };
+  }
+  function readableAttachment(actor, id, state) {
+    const file = media.get(actor, id, state);
+    if (!file || actor.role === 'admin') return file;
+    const links = state.records.filter(record => [...(record.attachments || []),
+      ...(record.revisions || []).flatMap(revision => revision.previous?.attachments || [])].some(attachment => attachment.id === id));
+    if (!links.length) return file;
+    const visibleIds = new Set(data.state(actor).records.map(record => record.id));
+    return links.some(record => visibleIds.has(record.id)) ? file : null;
+  }
+  async function transcribeAttachment(attachment) {
+    if (!attachment) throw fault(404, '找不到这段录音，请重新上传后再转写。');
+    if (!/^audio\//.test(attachment.type || '')) throw fault(400, '只有录音文件可以转写。');
+    if (attachment.size > maxTranscriptionBytes) throw fault(400, '录音超过 25MB，请缩短录音后再转写。');
+    const bytes = await readFile(attachment.path);
+    return network.integrations.transcribe(new Blob([bytes], { type: attachment.type }), attachment.type);
+  }
+  const transcriptionConfigured = network.integrations.status().transcribe?.configured === true;
+  let transcriptionRunning = false;
+  let transcriptionClosed = false;
+  function scheduleTranscription() {
+    if (!transcriptionConfigured || transcriptionRunning || transcriptionClosed) return;
+    transcriptionRunning = true;
+    setImmediate(() => {
+      drainTranscriptions().catch(() => console.error('后台转写队列处理失败。'))
+        .finally(() => { transcriptionRunning = false; });
+    });
+  }
+  async function drainTranscriptions() {
+    while (!transcriptionClosed) {
+      const snapshot = data.read();
+      const record = snapshot.records.find(item => item.transcription?.status === 'queued');
+      if (!record) return;
+      const { attachmentId } = record.transcription;
+      let transcript;
+      if (!record.voidedAt && !record.memo?.transcript && record.memo?.status !== 'confirmed'
+          && record.attachments.some(item => item.id === attachmentId)) {
+        try {
+          const attachment = media.get({ id: record.userId, deptId: record.deptId }, attachmentId, snapshot);
+          ({ transcript } = await transcribeAttachment(attachment));
+        } catch { /* Keep the saved audio available for manual retry. */ }
+      }
+      if (!transcriptionClosed) data.finishTranscription(record, transcript);
+    }
   }
   const uploads = createUploads({ directory: path.join(network.dataDirectory, 'uploads'), save(actor, meta, bytes) {
     const receipt = data.db.prepare('SELECT metadata_json FROM upload_receipts WHERE upload_id=?').get(meta.uploadId);
@@ -278,8 +327,14 @@ function requestHandler(data, media, network) {
     },
     onError: error => console.error('自动检查提醒失败：' + error.message)
   });
-  network.closeServices = () => { scheduler.close(); clearInterval(backupTimer); backups.close(); };
+  network.closeServices = () => {
+    transcriptionClosed = true;
+    scheduler.close();
+    clearInterval(backupTimer);
+    backups.close();
+  };
   network.startServices = async () => {
+    scheduleTranscription();
     await scheduler.start();
     if (!backupInterval) return;
     checkBackup();
@@ -395,13 +450,8 @@ function requestHandler(data, media, network) {
       // 录音转写：直接读已上传的音频附件，避免二次上传。
       if (method === 'POST' && route === '/api/integrations/transcribe') {
         const { attachmentId } = await readJson(request, 4096);
-        const attachment = media.get(actor, attachmentId, data.read());
-        if (!attachment) throw fault(404, '找不到这段录音，请重新上传后再转写。');
-        if (!/^audio\//.test(attachment.type || '')) throw fault(400, '只有录音文件可以转写。');
-        if (attachment.size > 25 * 1024 * 1024) throw fault(400, '录音超过 25MB，请缩短录音后再转写。');
-        const bytes = await readFile(attachment.path);
-        const result = await network.integrations.transcribe(new Blob([bytes], { type: attachment.type }), attachment.type);
-        return json(response, 200, result);
+        const attachment = readableAttachment(actor, attachmentId, data.read());
+        return json(response, 200, await transcribeAttachment(attachment));
       }
       if (method === 'POST' && route === '/api/integrations/notify-test') {
         data.authorizeAdmin(actor);
@@ -421,9 +471,18 @@ function requestHandler(data, media, network) {
       }
 
       if (method === 'GET' && route === '/api/state') {
-        const state = data.state(actor, url.searchParams.get('from') || undefined, url.searchParams.get('to') || undefined);
+        const query = url.searchParams;
+        if (query.get('workbench') === '1') {
+          const businessDate = today(network.clock());
+          const yesterday = addDays(businessDate, -1);
+          const monday = weekStart(businessDate);
+          query.set('from', yesterday < monday ? yesterday : monday);
+          query.set('to', addDays(businessDate, 7));
+        }
+        const state = data.state(actor, query.get('from') || undefined, query.get('to') || undefined);
         if (actor.role === 'admin') state.reminderScheduler = scheduler.snapshot();
-        return json(response, 200, url.searchParams.get('scoped') === '1' ? scopedState(state, url.searchParams, actor) : state);
+        if (query.get('recordId')) state.transcriptionConfigured = transcriptionConfigured;
+        return json(response, 200, query.get('scoped') === '1' ? scopedState(state, query, actor) : state);
       }
       if (method === 'GET' && route === '/api/records') {
         const range = dateRange(url.searchParams);
@@ -448,11 +507,22 @@ function requestHandler(data, media, network) {
           'Content-Disposition': 'attachment; filename="ward-round-records.xlsx"', 'Content-Length': bytes.length });
         return response.end(bytes);
       }
-      const exportMatch = /^\/api\/records\/([^/]+)\/export$/.exec(route);
+      const exportMatch = /^\/api\/records\/([^/]+)\/export(\.pdf)?$/.exec(route);
       if (method === 'GET' && exportMatch) {
         const state = data.state(actor);
         const record = state.records.find(item => item.id === decodeURIComponent(exportMatch[1]));
         if (!record) throw fault(404, '找不到可访问的记录。');
+        if (exportMatch[2]) {
+          const photoUrls = new Map();
+          for (const ref of record.attachments || []) {
+            if (!ref.type?.startsWith('image/')) continue;
+            const file = media.get(actor, ref.id, state);
+            if (file?.type.startsWith('image/')) photoUrls.set(ref.id, pathToFileURL(file.path).href);
+          }
+          const bytes = await renderPdf(buildRecordPdfHtml({ record, state, photoUrls }));
+          response.writeHead(200, { 'Content-Type': 'application/pdf', 'Content-Disposition': 'attachment; filename="ward-round-record.pdf"', 'Content-Length': bytes.length });
+          return response.end(bytes);
+        }
         const bytes = Buffer.from(buildRecordHtml({ record, state, baseUrl: network.origin?.origin || 'http://' + request.headers.host }));
         response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Content-Disposition': 'attachment; filename="ward-round-record.html"', 'Content-Length': bytes.length });
         return response.end(bytes);
@@ -491,7 +561,9 @@ function requestHandler(data, media, network) {
         const input = await readJson(request);
         const result = backups.restore(permitted(data.authenticate(token)), decodeURIComponent(backupMatch[1]), input.confirmation);
         try { uploads.invalidate(); } catch (error) { console.error('数据已恢复，旧上传缓存清理失败：' + error.message); }
-        return json(response, 200, result);
+        json(response, 200, result);
+        scheduleTranscription();
+        return;
       }
       if (backupMatch && backupMatch[2] === 'download' && method === 'GET') {
         const file = backups.download(actor, decodeURIComponent(backupMatch[1]));
@@ -527,7 +599,10 @@ function requestHandler(data, media, network) {
         return json(response, 200, await scheduler.check(actor));
       }
       if (method === 'POST' && route === '/api/records') {
-        return json(response, 200, data.submit(actor, await readJson(request), media.canonicalize));
+        const record = data.submit(actor, await readJson(request), media.canonicalize, { autoTranscribe: transcriptionConfigured });
+        json(response, 200, record);
+        if (record.transcription?.status === 'queued') scheduleTranscription();
+        return;
       }
       const recordMatch = /^\/api\/records\/([^/]+)$/.exec(route);
       if (recordMatch) {
@@ -572,14 +647,7 @@ function requestHandler(data, media, network) {
           if (!media.discard(actor, id, state)) throw fault(404, '附件不存在或无法删除。');
           response.writeHead(204).end();
         } else {
-          if (actor.role !== 'admin') {
-            const links = state.records.filter(record => [...(record.attachments || []), ...(record.revisions || []).flatMap(revision => revision.previous?.attachments || [])].some(attachment => attachment.id === id));
-            if (links.length) {
-              const allowed = new Set(data.state(actor).records.map(record => record.id));
-              if (!links.some(record => allowed.has(record.id))) throw fault(404, '找不到可访问的附件。');
-            }
-          }
-          const attachment = media.get(actor, id, state);
+          const attachment = readableAttachment(actor, id, state);
           if (!attachment) throw fault(404, '找不到可访问的附件。');
           sendAttachment(request, response, attachment);
         }
@@ -698,7 +766,8 @@ async function startServer({
   reminderIntervalMs = Number(process.env.WARD_ROUND_REMINDER_INTERVAL_MS ?? 60000),
   httpRedirectPorts = process.env.WARD_ROUND_HTTP_REDIRECT_PORTS || [],
   allowedUsers = process.env.WARD_ROUND_ALLOWED_USERS?.split(',').map(value => value.trim()).filter(Boolean),
-  integrations = createIntegrations({ clock: clock || (() => new Date()) }),
+  transcribeWithTindamate,
+  integrations = createIntegrations({ clock: clock || (() => new Date()), transcribeWithTindamate }),
   delivery = createDingtalkDelivery({ clock: clock || (() => new Date()), env: process.env }),
   dingtalkAuth = createDingtalkAuth({ clock: clock || (() => new Date()) })
 } = {}) {

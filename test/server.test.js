@@ -4,6 +4,7 @@ const path = require('node:path');
 const os = require('node:os');
 const http = require('node:http');
 const test = require('node:test');
+const { setTimeout: delay } = require('node:timers/promises');
 const { startServer, networkConfiguration } = require('../server');
 const { createIntegrations } = require('../backend/integrations');
 const zlib = require('node:zlib');
@@ -367,7 +368,16 @@ test('教务管理员可以代科室新建记录，跨科室仍被拒绝', async
 
 test('录音转写只接受已上传的音频附件', async t => {
   const png = solidPng();
-  const { server } = await setup(t);
+  const wav = Buffer.from('524946462600000057415645666d74201000000001000100401f0000803e00000200100064617461020000000000', 'hex');
+  let transcriptionCalls = 0;
+  const { server } = await setup(t, {
+    async transcribeWithTindamate({ audio, mimeType }) {
+      transcriptionCalls++;
+      assert.equal(mimeType, 'audio/wav');
+      assert.deepEqual(Buffer.from(await audio.arrayBuffer()), wav);
+      return { transcript: '听搭接口验收用文字', summary: '听搭接口验收用总结' };
+    }
+  });
   const root = 'http://127.0.0.1:' + server.address().port;
   const staff = client(server);
   const session = await staff.login('teacher1');
@@ -390,4 +400,129 @@ test('录音转写只接受已上传的音频附件', async t => {
 
   assert.equal((await staff.request('POST', '/api/integrations/transcribe', { attachmentId: attachment.id })).status, 400);
   assert.equal((await staff.request('POST', '/api/integrations/transcribe', { attachmentId: 'upload-missing' })).status, 404);
+  const recordingUpload = await rawRequest(root + '/api/attachments', {
+    method: 'POST', headers: { Cookie: cookie, 'Content-Type': 'audio/wav', 'X-Filename': 'recording.wav' },
+    body: wav
+  });
+  assert.equal(recordingUpload.status, 201);
+  const recording = await recordingUpload.json();
+  const submitted = await staff.request('POST', '/api/records', {
+    type: 'non-teaching', teacherId: teacher.id, date: '2026-11-18', topic: '听搭接口验收',
+    attachments: [{ id: recording.id }], memo: { status: 'draft', transcript: '手工填写的原文' }
+  });
+  assert.equal(submitted.status, 200, await submitted.clone().text());
+  const record = await submitted.json();
+  const scoped = await staff.request('GET', '/api/state?scoped=1&recordId=' + encodeURIComponent(record.id));
+  assert.equal((await scoped.json()).transcriptionConfigured, true);
+  const transcription = await staff.request('POST', '/api/integrations/transcribe', { attachmentId: recording.id });
+  assert.equal(transcription.status, 200);
+  assert.deepEqual(await transcription.json(), {
+    transcript: '听搭接口验收用文字', source: 'ai', summary: '听搭接口验收用总结'
+  });
+
+  const admin = client(server);
+  await admin.login('admin');
+  assert.equal((await admin.request('POST', '/api/applications', { id: 'non-teaching', enabled: false })).status, 200);
+  assert.equal((await staff.request('POST', '/api/integrations/transcribe', { attachmentId: recording.id })).status, 404);
+  assert.equal(transcriptionCalls, 1);
+});
+
+test('保存成功后后台转写，失败保留录音，优先保留手工原文，并在服务重启后继续', async t => {
+  const wav = Buffer.from('524946462600000057415645666d74201000000001000100401f0000803e00000200100064617461020000000000', 'hex');
+  const pending = [];
+  const options = {
+    clock: () => new Date('2026-11-18T12:00:00+08:00'),
+    async transcribeWithTindamate({ audio, mimeType }) {
+      assert.equal(mimeType, 'audio/wav');
+      assert.deepEqual(Buffer.from(await audio.arrayBuffer()), wav);
+      const result = Promise.withResolvers();
+      pending.push(result);
+      return result.promise;
+    }
+  };
+  const { server, directory } = await setup(t, options);
+  const root = 'http://127.0.0.1:' + server.address().port;
+  const staff = client(server);
+  const session = await staff.login('teacher1');
+  const cookie = session.headers.get('set-cookie').split(';')[0];
+  const state = await (await staff.request('GET', '/api/state')).json();
+  const teacher = state.teachers.find(item => item.deptId === 'medicine' && item.active !== false);
+
+  async function waitFor(check) {
+    for (let attempt = 0; attempt < 100; attempt++) {
+      const value = await check();
+      if (value) return value;
+      await delay(20);
+    }
+    assert.fail('未等到预期的转写状态');
+  }
+  async function submitRecording(requestId) {
+    const upload = await rawRequest(root + '/api/attachments', {
+      method: 'POST', headers: { Cookie: cookie, 'Content-Type': 'audio/wav', 'X-Filename': 'recording.wav' }, body: wav
+    });
+    assert.equal(upload.status, 201);
+    const attachment = await upload.json();
+    const input = { requestId, type: 'non-teaching', teacherId: teacher.id, date: '2026-11-18',
+      topic: '后台转写验收', attachments: [{ id: attachment.id }] };
+    const response = await staff.request('POST', '/api/records', input);
+    assert.equal(response.status, 200, await response.clone().text());
+    const record = await response.json();
+    assert.deepEqual(record.transcription, { status: 'queued', attachmentId: attachment.id });
+    assert.equal(record.memo, null);
+    return { record, attachment, input };
+  }
+  function waitForStatus(actor, id, status) {
+    return waitFor(async () => {
+      const response = await actor.request('GET', '/api/records/' + id);
+      assert.equal(response.status, 200);
+      const record = await response.json();
+      return record.transcription?.status === status && record;
+    });
+  }
+
+  const first = await submitRecording('background-transcription-success');
+  await waitFor(() => pending[0]);
+  await waitForStatus(staff, first.record.id, 'queued');
+  const replay = await staff.request('POST', '/api/records', first.input);
+  assert.equal((await replay.json()).id, first.record.id);
+  pending[0].resolve('自动转写的原文');
+  const completed = await waitForStatus(staff, first.record.id, 'completed');
+  assert.equal(completed.memo.transcript, '自动转写的原文');
+  assert.equal(completed.memo.status, 'draft');
+  assert.equal(pending.length, 1);
+
+  const second = await submitRecording('background-transcription-failure');
+  await waitFor(() => pending[1]);
+  pending[1].reject(new Error('提供商暂不可用'));
+  const failed = await waitForStatus(staff, second.record.id, 'failed');
+  assert.equal(failed.memo, null);
+  const playback = await staff.request('GET', '/api/attachments/' + second.attachment.id);
+  assert.equal(playback.status, 200);
+  assert.deepEqual(Buffer.from(await playback.arrayBuffer()), wav);
+
+  const third = await submitRecording('background-transcription-manual');
+  await waitFor(() => pending[2]);
+  const manual = await staff.request('PATCH', '/api/records/' + third.record.id + '/memo',
+    { transcript: '教师手工填写的原文', text: '手工纪要', status: 'confirmed' });
+  assert.equal(manual.status, 200, await manual.clone().text());
+  pending[2].resolve('迟到的自动转写文字');
+  const preserved = await waitForStatus(staff, third.record.id, 'skipped');
+  assert.equal(preserved.memo.transcript, '教师手工填写的原文');
+  assert.equal(preserved.memo.status, 'confirmed');
+
+  const fourth = await submitRecording('background-transcription-restart');
+  await waitFor(() => pending[3]);
+  await close(server);
+  pending[3].resolve('关闭前未保存的转写结果');
+  const restarted = await startServer({ ...options, port: 0, dataDirectory: directory, passwords });
+  try {
+    const reopened = client(restarted);
+    await reopened.login('teacher1');
+    await waitFor(() => pending[4]);
+    pending[4].resolve('重启后自动保存的原文');
+    const resumed = await waitForStatus(reopened, fourth.record.id, 'completed');
+    assert.equal(resumed.memo.transcript, '重启后自动保存的原文');
+  } finally {
+    await close(restarted);
+  }
 });

@@ -333,7 +333,7 @@
       picker.append(input, plus, element("span", "", "添加文件"));
       uploadItem.append(picker);
       items.append(uploadItem);
-      attachments.append(element("h2", "", "图片／视频／音频"), hint, items, feedback);
+      attachments.append(element("h2", "", "图片／视频／音频（选传）"), hint, items, feedback);
       panel.append(microphone, attachments);
     } else {
       if (blockedMicrophone) {

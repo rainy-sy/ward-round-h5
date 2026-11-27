@@ -338,6 +338,67 @@ test('双周规则允许多星期并按同科室日期去重，审计权限隔�
   assert.equal(data.audit(admin)[0].action, 'rule.disable');
 });
 
+test('同一自定义活动可按月排班或按次数统计，各科室独立且停用后保留历史', (t) => {
+  const { data, admin, staff, other, setTime } = fixture(t);
+  const activity = data.saveActivityType(admin, { name: '每月小讲座' });
+  const rule = data.saveRule(admin, {
+    type: 'other', activityTypeId: activity.id, deptId: 'medicine', weekday: 2, frequency: 'monthly', startDate: '2026-11-17'
+  });
+  const goals = [data.saveActivityPlan(admin, {
+    type: 'other', activityTypeId: activity.id, deptId: 'medicine', from: '2026-11-01', to: '2026-11-30', target: 2
+  })];
+  const activityTasks = (actor, from, to) => data.state(actor, from, to).tasks.filter(task => task.ruleId === rule.id);
+  const tasks = activityTasks(staff, '2026-11-01', '2027-01-31');
+  assert.deepEqual(tasks.map(task => [task.date, task.source]),
+    [['2026-11-17', 'recurring'], ['2026-12-15', 'recurring'], ['2027-01-19', 'recurring']]);
+  assert.deepEqual(activityTasks(other, '2026-11-01', '2027-01-31'), []);
+  const input = { type: 'other', taskId: tasks[0].id, date: tasks[0].date, activityTypeId: activity.id,
+    teacherId: data.state(staff).teachers[0].id, topic: '第 3 个周二讲座', participants: '内科' };
+  assert.throws(() => data.submit(staff, { ...input, date: '2026-11-16' }), { status: 400 });
+  const record = data.submit(staff, input);
+  assert.equal(record.taskId, tasks[0].id);
+  assert.deepEqual(RoundStore.activityPlanProgress(goals, [record]), { target: 2, completed: 1 });
+  setTime('2026-11-18T13:00:00+08:00');
+  data.disableRule(admin, rule.id);
+  assert.deepEqual(activityTasks(staff, '2026-11-01', '2027-01-31').map(task => task.id), [tasks[0].id]);
+});
+
+test('床头带教可设置次数目标，覆盖的无排班日期可上报并独立累计', (t) => {
+  const { data, admin, other } = fixture(t);
+  const plan = data.saveActivityPlan(admin, {
+    type: 'bedside', deptId: other.deptId, from: '2026-10-01', to: '2026-10-31', target: 2
+  });
+  const input = { type: 'bedside', teacherId: data.state(other).teachers[0].id, topic: '床头带教记录' };
+  assert.throws(() => data.submit(other, { ...input, date: '2026-09-30' }), { status: 400 });
+  const record = data.submit(other, { ...input, date: '2026-10-15' });
+  assert.equal(record.taskId, null);
+  assert.deepEqual(RoundStore.activityPlanProgress([plan], [record, { ...record, type: 'teaching' }]), { target: 2, completed: 1 });
+});
+
+test('非教学日查房可同时配置周期和次数目标，直接记录独立于周期任务', (t) => {
+  const { data, admin, staff, other } = fixture(t);
+  const type = 'non-teaching';
+  const date = '2026-11-17';
+  const from = '2026-11-01';
+  const to = '2026-11-30';
+  const rule = data.saveRule(admin, { type, deptId: staff.deptId, weekday: 2, frequency: 'weekly', startDate: date });
+  const goal = data.saveActivityPlan(admin, { type, deptId: staff.deptId, from, to, target: 3 });
+  const staffState = data.state(staff, from, to);
+  const task = staffState.tasks.find(item => item.ruleId === rule.id && item.date === date);
+  assert.equal(task.source, 'recurring');
+  assert.ok(staffState.activityPlans.some(plan => plan.id === goal.id));
+  assert.ok(!data.state(other, from, to).tasks.some(item => item.ruleId === rule.id));
+  const input = { type, date, teacherId: staffState.teachers[0].id, topic: '科室额外查房' };
+  const directRecord = data.submit(staff, input);
+  assert.equal(directRecord.taskId, null);
+  assert.throws(() => data.submit(staff, { ...input, taskId: task.id, date: '2026-11-16' }), { status: 400 });
+  const taskRecord = data.submit(staff, { ...input, taskId: task.id });
+  assert.equal(taskRecord.taskId, task.id);
+  assert.equal(taskRecord.completion, 'done');
+  assert.throws(() => data.updateRecord(admin, taskRecord.id, { date: '2026-11-16', reason: '核验计划日期约束' }), { status: 400 });
+  assert.deepEqual(RoundStore.activityPlanProgress([goal], [directRecord, taskRecord]), { target: 3, completed: 2 });
+});
+
 test('停用双周排班后，历史月份应查与停用前是否查询无关', (t) => {
   const scenarios = [fixture(t), fixture(t)];
   const expected = ['2026-07-06', '2026-07-20'];

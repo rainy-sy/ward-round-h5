@@ -74,6 +74,7 @@
       saveReminder: body => request('/reminders', { method: 'POST', body }),
       runReminders: () => request('/reminders/run', { method: 'POST', body: {} }),
       records: query => request('/records?' + new URLSearchParams(Object.entries(query).filter(([, value]) => value !== undefined && value !== ''))),
+      record: (id, signal) => request('/records/' + encodeURIComponent(id), { signal }),
       backups: () => request('/backups'),
       createBackup: () => request('/backups', { method: 'POST', body: {} }),
       importBackup: archive => request('/backups/import', { method: 'POST', archive }),

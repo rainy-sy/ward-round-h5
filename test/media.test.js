@@ -149,7 +149,7 @@ test('接近 15 秒且带音轨的合规视频可以添加水印，编码结果�
   const fields = { name: 'limit.mp4', type: 'video/mp4', bytes: readFileSync(input) };
   const original = media.save(actor, fields);
   assert.ok(original.duration >= 14.97 && original.duration <= 15);
-  const stamped = media.save(actor, { ...fields, watermark: '张老师 · 2026-11-20 · 李老师' });
+  const stamped = media.save(actor, { ...fields, watermark: '张老师\n上传时间 2026-11-20 15:30:00\n李老师\n外科' });
   assert.ok(stamped.duration >= 14.9 && stamped.duration <= 15);
   const file = media.get(actor, stamped.id, { records: [] });
   const audio = spawnSync(ffprobe, ['-v', 'error', '-select_streams', 'a:0',

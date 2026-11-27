@@ -15,6 +15,8 @@ test('未配置时四通道均降级且无需联网', async () => {
   const status = integrations.status();
   assert.equal(status.dingtalk.configured, false);
   assert.equal(status.transcribe.mode, 'manual');
+  assert.match(status.transcribe.detail, /预留听搭/);
+  await assert.rejects(integrations.transcribe(new Blob(['录音']), 'audio/wav'), { status: 409 });
   assert.equal(status.summarize.mode, 'rule');
   assert.equal(status.notify.mode, 'queue-only');
   const draft = await integrations.summarize('查房', '第一点。第二点。');
@@ -120,6 +122,21 @@ test('AI 转写按 multipart 上传音频并取回文字', async () => {
   assert.equal(result.source, 'ai');
   assert.equal(seen.options.method, 'POST');
   assert.ok(seen.options.body instanceof FormData);
+});
+
+test('预留的听搭接入按录音和格式返回转写文字，复用现有返回结构', async () => {
+  const audio = new Blob([new Uint8Array([1, 2, 3])], { type: 'audio/wav' });
+  const integrations = createIntegrations({
+    env: {},
+    async transcribeWithTindamate({ audio: suppliedAudio, mimeType, signal }) {
+      assert.equal(suppliedAudio, audio);
+      assert.equal(mimeType, 'audio/wav');
+      assert.ok(signal instanceof AbortSignal);
+      return '  测试转写结果  ';
+    }
+  });
+  assert.equal(integrations.status().transcribe.configured, true);
+  assert.deepEqual(await integrations.transcribe(audio, audio.type), { transcript: '测试转写结果', source: 'ai' });
 });
 
 test('通知配置后按钉钉 webhook 协议发送', async () => {

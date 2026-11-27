@@ -1,11 +1,14 @@
 const assert = require('node:assert/strict');
-const { mkdtempSync, rmSync, realpathSync } = require('node:fs');
+const { mkdtempSync, readFileSync, rmSync, realpathSync } = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const http = require('node:http');
 const { createHash } = require('node:crypto');
+const { DatabaseSync } = require('node:sqlite');
 const test = require('node:test');
 const { startServer } = require('../server');
+const { createMedia } = require('../backend/media');
+const { pdfBrowser } = require('../backend/pdf');
 const png = require('./support/png.cjs');
 
 function proxyRequest(url, { body, ...options }) {
@@ -37,9 +40,10 @@ async function setup(t, options = {}) {
   });
   function client() {
     let cookie = '';
-    async function call(method, endpoint, body, binaryType) {
+    async function call(method, endpoint, body, binaryType, headers = {}) {
       const response = await send('http://127.0.0.1:' + server.address().port + endpoint, {
-        method, headers: { ...proxyHeaders, ...(cookie ? { Cookie: cookie } : {}), ...(body !== undefined ? { 'Content-Type': binaryType || 'application/json' } : {}) },
+        method, headers: { ...proxyHeaders, ...(cookie ? { Cookie: cookie } : {}),
+          ...(body !== undefined ? { 'Content-Type': binaryType || 'application/json' } : {}), ...headers },
         body: body === undefined ? undefined : binaryType ? body : JSON.stringify(body), signal: AbortSignal.timeout(15000)
       });
       if (response.headers.get('set-cookie')) cookie = response.headers.get('set-cookie').split(';')[0];
@@ -54,7 +58,7 @@ async function setup(t, options = {}) {
   await admin.login('admin');
   if (!options.allowedUsers || options.allowedUsers.includes('teacher1')) await staff.login('teacher1');
   if (!options.allowedUsers || options.allowedUsers.includes('teacher2')) await other.login('teacher2');
-  return { admin, staff, other, client };
+  return { admin, staff, other, client, directory };
 }
 
 test('目录、计划、批量排班及应用配置通过真实接口持久化并约束权限', async t => {
@@ -130,6 +134,54 @@ test('分片图片经服务端水印保存，导出与应用关闭后的附件�
   assert.equal((await admin.call('GET', '/api/attachments/' + attachment.id)).status, 200);
 });
 
+test('跨科代报水印使用实际活动科室并标注上传时间，直接和分片上传输出相同', async t => {
+  const { admin, directory } = await setup(t);
+  const state = await (await admin.call('GET', '/api/state')).json();
+  const actor = state.users.find(user => user.id === 'admin');
+  const department = state.departments.find(item => item.id === 'surgery');
+  const teacher = state.teachers.find(item => item.deptId === department.id);
+  assert.notEqual(actor.deptId, department.id);
+  const bytes = png();
+  const name = '外科活动.png';
+  const type = 'image/png';
+
+  const direct = await admin.call('POST', '/api/attachments', bytes, type, {
+    'X-Filename': encodeURIComponent(name), 'X-Department-Id': department.id, 'X-Teacher-Id': teacher.id
+  });
+  assert.equal(direct.status, 201, await direct.clone().text());
+  const directAttachment = await direct.json();
+  const ticket = await admin.call('POST', '/api/uploads', {
+    name, type, size: bytes.length, deptId: department.id, teacherId: teacher.id,
+    sha256: createHash('sha256').update(bytes).digest('hex')
+  });
+  assert.equal(ticket.status, 201, await ticket.clone().text());
+  const { id } = await ticket.json();
+  assert.equal((await admin.call('PUT', '/api/uploads/' + id + '/parts/0', bytes, 'application/octet-stream')).status, 200);
+  const complete = await admin.call('POST', '/api/uploads/' + id + '/complete', {});
+  assert.equal(complete.status, 201, await complete.clone().text());
+  const { attachment } = await complete.json();
+
+  const db = new DatabaseSync(':memory:');
+  try {
+    const media = createMedia(db, { directory: path.join(directory, 'expected-watermark') });
+    const moment = new Intl.DateTimeFormat('zh-CN', {
+      timeZone: 'Asia/Shanghai', dateStyle: 'short', timeStyle: 'medium', hourCycle: 'h23'
+    }).format(new Date(state.asOf));
+    const expected = media.save(actor, {
+      name, type, bytes, deptId: department.id, watermark: [teacher.name, '上传时间 ' + moment, actor.name, department.name].join('\n')
+    });
+    const expectedImage = readFileSync(media.get(actor, expected.id, { records: [] }).path);
+    assert.notDeepEqual(expectedImage, bytes);
+    for (const saved of [directAttachment, attachment]) {
+      const response = await admin.call('GET', '/api/attachments/' + saved.id);
+      assert.equal(response.status, 200);
+      assert.deepEqual(Buffer.from(await response.arrayBuffer()), expectedImage);
+    }
+  } finally {
+    db.close();
+  }
+});
+
 test('管理员备份恢复真实接口使记录回到备份时点并撤销旧会话', async t => {
   const { admin, staff } = await setup(t);
   assert.equal((await staff.call('GET', '/api/backups')).status, 403);
@@ -147,6 +199,33 @@ test('管理员备份恢复真实接口使记录回到备份时点并撤销旧�
   const listed = await (await admin.call('GET', '/api/backups')).json();
   assert.ok(listed.backups.length >= 2, '恢复前应保留安全备份');
   assert.equal((await admin.call('GET', '/api/backups/' + backup.id + '/download')).status, 200);
+});
+
+test('未写纪要也能下载内嵌照片的 PDF，其他科室无法导出', { skip: !pdfBrowser() }, async t => {
+  const { staff, other } = await setup(t);
+  const bytes = png();
+  const upload = await staff.call('POST', '/api/attachments', bytes, 'image/png', {
+    'X-Filename': encodeURIComponent('现场照片.png'), 'X-Teacher-Id': 'teacher-medicine-1'
+  });
+  assert.equal(upload.status, 201, await upload.clone().text());
+  const { id: attachmentId } = await upload.json();
+  const submitted = await staff.call('POST', '/api/records', {
+    type: 'non-teaching', date: '2026-11-18', teacherId: 'teacher-medicine-1', topic: 'PDF 归档验收',
+    attachments: [{ id: attachmentId }]
+  });
+  assert.equal(submitted.status, 200, await submitted.clone().text());
+  const record = await submitted.json();
+  assert.equal(record.memo, null);
+  const url = '/api/records/' + record.id + '/export.pdf';
+  assert.equal((await other.call('GET', url)).status, 404);
+  const response = await staff.call('GET', url);
+  assert.equal(response.status, 200, await response.clone().text());
+  assert.equal(response.headers.get('content-type'), 'application/pdf');
+  assert.match(response.headers.get('content-disposition'), /^attachment;.*\.pdf"/);
+  const file = Buffer.from(await response.arrayBuffer()).toString('latin1');
+  assert.match(file, /^%PDF-/);
+  assert.match(file, /\/Subtype\s*\/Image/);
+  assert.match(file, /%%EOF\s*$/);
 });
 
 test('异机导入下载的备份，校验后独立确认恢复', async t => {

@@ -12,6 +12,8 @@
     bedside: '床头带教',
     other: '其他教学活动'
   });
+  const types = Object.freeze(Object.keys(labels));
+  const directReportTypes = Object.freeze(['non-teaching', 'other']);
   const statusInfo = Object.freeze({
     waiting: { label: '等待查房', color: '#64748b' },
     due: { label: '待上报', color: '#2563eb' },
@@ -76,16 +78,84 @@
     let target = 0;
     let completed = 0;
     for (const plan of plans) {
-      if (!(Number(plan.target) > 0)) continue;
-      target += Number(plan.target);
-      completed += records.filter(record => record.activityTypeId === plan.activityTypeId
+      const planned = Number(plan.target);
+      if (!(planned > 0)) continue;
+      const actual = records.filter(record => record.deptId === plan.deptId
+        && (record.type || 'other') === (plan.type || 'other')
+        && ((plan.type || 'other') !== 'other' || record.activityTypeId === plan.activityTypeId)
         && record.date >= plan.from && record.date <= plan.to).length;
+      target += planned;
+      completed += Math.min(planned, actual);
     }
     return { target, completed };
   }
 
   function weekStart(date) {
     return addDays(date, -((weekday(date) + 6) % 7));
+  }
+
+  const frequencies = Object.freeze({ weekly: '每周', biweekly: '每两周', monthly: '每月' });
+
+  function ruleFrequency(rule) {
+    return rule.frequency || (['bedside', 'non-teaching'].includes(rule.type) ? 'weekly' : 'biweekly');
+  }
+
+  function firstWeekday(date, day) {
+    return addDays(date, (day - weekday(date) + 7) % 7);
+  }
+
+  function monthlyOrdinal(rule) {
+    return Math.ceil(Number(firstWeekday(rule.startDate, rule.weekday).slice(-2)) / 7);
+  }
+
+  function ruleDates(rule, from, to) {
+    const start = [ruleGenerationStart(rule), from].sort().at(-1);
+    const frequency = ruleFrequency(rule);
+    const anchor = dateStart(weekStart(rule.startDate));
+    const ordinal = frequency === 'monthly' ? monthlyOrdinal(rule) : 0;
+    const dates = [];
+    for (let date = firstWeekday(start, rule.weekday); date <= to && (!rule.generateUntil || date < rule.generateUntil); date = addDays(date, 7)) {
+      if (frequency === 'biweekly' && (dateStart(weekStart(date)) - anchor) % (dayMilliseconds * 14) !== 0) continue;
+      if (frequency === 'monthly' && Math.ceil(Number(date.slice(-2)) / 7) !== ordinal) continue;
+      dates.push(date);
+    }
+    return dates;
+  }
+
+  function canReportBedsideGoal(state, deptId, date) {
+    return (state.activityPlans || []).some(plan => plan.type === 'bedside' && plan.deptId === deptId
+      && plan.active !== false && plan.target > 0 && plan.from <= date && date <= plan.to);
+  }
+
+  function buildActivityPlan(state, existing, fields, id) {
+    const type = fields.type === undefined ? existing?.type || 'other' : fields.type;
+    assert(types.includes(type), '请选择有效的教学业务。');
+    const plan = {
+      ...existing, id, type,
+      deptId: fields.deptId === undefined ? existing?.deptId : fields.deptId,
+      activityTypeId: type === 'other' ? (fields.activityTypeId === undefined ? existing?.activityTypeId : fields.activityTypeId) : null,
+      from: fields.from === undefined ? existing?.from : fields.from,
+      to: fields.to === undefined ? existing?.to : fields.to,
+      target: fields.target === undefined ? existing?.target : fields.target,
+      active: fields.active === undefined ? existing?.active ?? true : fields.active
+    };
+    assert(typeof plan.active === 'boolean', '启用状态须为布尔值。');
+    const department = state.departments.find(item => item.id === plan.deptId);
+    assert(department, '请选择有效科室。');
+    assert(!plan.active || department.active !== false, '该科室已停用，请先启用科室。');
+    if (type === 'other') {
+      const activity = state.activityTypes.find(item => item.id === plan.activityTypeId);
+      assert(activity, '请选择有效的活动类型。');
+      assert(!plan.active || activity.active !== false, '该活动类型已停用，请先启用活动类型。');
+    }
+    assert(validDate(plan.from) && validDate(plan.to) && plan.from <= plan.to
+      && dateStart(plan.to) - dateStart(plan.from) < 366 * dayMilliseconds, '活动计划须为有效日期范围，含首尾最多 366 天。');
+    assert(Number.isSafeInteger(plan.target) && plan.target >= 0 && plan.target <= 100000, '计划次数须为 0–100000 的整数。');
+    assert(!plan.active || !(state.activityPlans || []).some(item => item.id !== plan.id && item.active !== false
+      && item.deptId === plan.deptId && (item.type || 'other') === type && (item.activityTypeId ?? null) === plan.activityTypeId
+      && item.from <= plan.to && item.to >= plan.from),
+    '该科室与活动类型已有重叠的启用计划，请调整日期范围。', 409, 'ACTIVITY_PLAN_OVERLAP');
+    return plan;
   }
 
   function assert(condition, message, status = 400, code = 'VALIDATION_ERROR') {
@@ -159,8 +229,8 @@
     if (!rule?.active) return;
     const generateUntil = ruleChangeDate(rule.type, date);
     if (ruleGenerationStart(rule) >= generateUntil) return;
-    const { id, type, deptId, weekday, startDate, generateFrom } = rule;
-    history.push({ id, type, deptId, weekday, startDate, generateFrom, generateUntil });
+    const { id, type, deptId, weekday, startDate, generateFrom, frequency, activityTypeId, title } = rule;
+    history.push({ id, type, deptId, weekday, startDate, generateFrom, frequency, activityTypeId, title, generateUntil });
   }
 
   function makeTasks(state, from, to) {
@@ -171,16 +241,10 @@
       const isBedside = rule.type === 'bedside';
       const rangeStart = isBedside ? weekStart(from) : from;
       const rangeEnd = isBedside ? addDays(weekStart(to), 6) : to;
-      const start = ruleGenerationStart(rule);
-      const nextDate = rangeStart > start ? rangeStart : start;
-      const firstDate = addDays(nextDate, (rule.weekday - weekday(nextDate) + 7) % 7);
-      const anchor = dateStart(weekStart(rule.startDate));
-
-      for (let date = firstDate; date <= rangeEnd && (!rule.generateUntil || date < rule.generateUntil); date = addDays(date, 7)) {
+      const isActivity = rule.type === 'other';
+      for (const date of ruleDates(rule, rangeStart, rangeEnd)) {
         const week = weekStart(date);
-        const weeksSinceAnchor = (dateStart(week) - anchor) / (dayMilliseconds * 7);
-        if (!isBedside && weeksSinceAnchor % 2 !== 0) continue;
-        const id = taskIdFor(rule.type, rule.deptId, isBedside ? week : date);
+        const id = taskIdFor(isActivity ? 'other:' + rule.activityTypeId : rule.type, rule.deptId, isBedside ? week : date);
         if (taskIds.has(id)) continue;
 
         taskIds.add(id);
@@ -192,7 +256,9 @@
           date,
           week,
           startDate: isBedside ? week : date,
-          endDate: isBedside ? addDays(week, 6) : date
+          endDate: isBedside ? addDays(week, 6) : date,
+          ...(directReportTypes.includes(rule.type) ? { source: 'recurring' } : {}),
+          ...(isActivity ? { activityTypeId: rule.activityTypeId, title: rule.title } : {})
         });
       }
     }
@@ -343,17 +409,25 @@
       const date = today(timestamp());
       const existing = input.id && state.rules.find((rule) => rule.id === input.id);
       assert(!input.id || existing, '找不到这条排班规则。', 404, 'RULE_NOT_FOUND');
-      assert(input.type === 'teaching' || input.type === 'bedside', '此业务类型无需排班。');
+      assert(types.includes(input.type), '请选择有效的教学业务。');
+      const frequency = input.frequency === undefined
+        ? ruleFrequency({ type: input.type, frequency: existing?.type === input.type ? existing.frequency : undefined }) : input.frequency;
+      assert(Object.hasOwn(frequencies, frequency), '请选择有效的重复频率。');
+      const activityTypeId = input.type === 'other' ? input.activityTypeId ?? existing?.activityTypeId : undefined;
+      const activity = input.type === 'other' && state.activityTypes.find(item => item.id === activityTypeId && item.active !== false);
+      assert(input.type !== 'other' || activity, '请选择启用的活动类型。');
       assert(state.departments.some(({ id }) => id === input.deptId), '请选择有效科室。');
       assert(String(input.weekday).match(/^[0-6]$/), '请选择有效的星期。');
       assert(validDate(input.startDate), '请选择有效的生效日期。');
       const dayOfWeek = Number(input.weekday);
       const anchor = dateStart(weekStart(input.startDate));
+      const candidate = { frequency, weekday: dayOfWeek, startDate: input.startDate };
       const duplicate = state.rules.some((rule) => (
         rule.active && rule.id !== input.id && rule.type === input.type && rule.deptId === input.deptId &&
-        (input.type === 'bedside' || (
-          rule.weekday === dayOfWeek && (dateStart(weekStart(rule.startDate)) - anchor) % (dayMilliseconds * 14) === 0
-        ))
+        (rule.activityTypeId ?? undefined) === activityTypeId &&
+        (input.type === 'bedside' || (rule.weekday === dayOfWeek && ruleFrequency(rule) === frequency
+          && (frequency !== 'biweekly' || (dateStart(weekStart(rule.startDate)) - anchor) % (dayMilliseconds * 14) === 0)
+          && (frequency !== 'monthly' || monthlyOrdinal(rule) === monthlyOrdinal(candidate))))
       ));
       assert(!duplicate, '该科室已有相同周期的有效排班。', 409, 'RULE_CONFLICT');
       const rule = {
@@ -362,7 +436,9 @@
         deptId: input.deptId,
         weekday: dayOfWeek,
         startDate: input.startDate,
-        active: true
+        active: true,
+        ...(frequency !== ruleFrequency({ type: input.type }) ? { frequency } : {}),
+        ...(activity ? { activityTypeId, title: activity.name } : {})
       };
       if (existing) {
         rule.generateFrom = ruleChangeDate(input.type, date);
@@ -443,10 +519,10 @@
         const status = getTaskStatus(task, state, now);
         assert(status !== 'done' && status !== 'late', '这项任务已经上报。', 409, 'TASK_ALREADY_REPORTED');
         assert(status !== 'waiting', '该任务尚未开始。', 409, 'TASK_NOT_STARTED');
-        assert(status !== 'cancelled', '该任务已取消，无法上报。', 409, 'TASK_CANCELLED');
-        if (task.source === 'temporary') {
-          assert(activityDate === task.date, '活动日期须与临时任务日期一致。');
-          assert(input.activityTypeId === task.activityTypeId, '活动类型须与临时任务一致。');
+        assert(task.active !== false && status !== 'cancelled', '该任务已取消，无法上报。', 409, 'TASK_CANCELLED');
+        if (directReportTypes.includes(task.type)) {
+          assert(activityDate === task.date, '活动日期须与任务日期一致。');
+          assert(task.type !== 'other' || input.activityTypeId === task.activityTypeId, '活动类型须与任务一致。');
           return task;
         }
         const authorizedLate = task.type === 'teaching' && options.allowLate === true
@@ -468,10 +544,12 @@
       }
       if (input.type === 'bedside') {
         const week = weekStart(activityDate);
-        assert(week === weekStart(today(now)), '床头带教只能补充本周的活动记录。');
+        makeTasks(state, activityDate, activityDate);
         const task = state.tasks.find((item) => (
           item.type === 'bedside' && item.deptId === input.deptId && item.week === week
         ));
+        if (!task && canReportBedsideGoal(state, input.deptId, activityDate)) return null;
+        assert(week === weekStart(today(now)), '床头带教只能补充本周的活动记录。');
         assert(task && getTaskStatus(task, state, now) === 'done', '请先完成本周的床头带教任务。', 409, 'WEEKLY_TASK_REQUIRED');
       }
       return null;
@@ -564,6 +642,18 @@
       return type;
     }
 
+    function saveActivityPlan(fields) {
+      const state = read();
+      state.activityPlans ??= [];
+      const existing = fields.id && state.activityPlans.find(plan => plan.id === fields.id);
+      assert(!fields.id || existing, '找不到这条活动计划。', 404, 'CATALOG_NOT_FOUND');
+      const plan = buildActivityPlan(state, existing, fields, existing?.id || nextId(state, 'activity-plan'));
+      if (existing) state.activityPlans[state.activityPlans.indexOf(existing)] = plan;
+      else state.activityPlans.push(plan);
+      write(state);
+      return plan;
+    }
+
     function status(task, state, date) {
       let now;
       if (date === undefined) now = timestamp();
@@ -575,7 +665,7 @@
       return getTaskStatus(task, state, now);
     }
 
-    return { read, ensureTasks, saveRule, disableRule, saveTemporaryTask, submit, updateMemo, saveActivityType, status };
+    return { read, ensureTasks, saveRule, disableRule, saveTemporaryTask, submit, updateMemo, saveActivityType, saveActivityPlan, status };
   }
 
   const api = {
@@ -583,8 +673,15 @@
     today,
     addDays,
     weekStart,
+    frequencies,
+    ruleFrequency,
+    ruleDates,
+    monthlyOrdinal,
+    canReportBedsideGoal,
+    buildActivityPlan,
     labels,
-    types: Object.freeze(Object.keys(labels)),
+    types,
+    directReportTypes,
     statusInfo,
     recordTeacherName,
     recordReporterName,

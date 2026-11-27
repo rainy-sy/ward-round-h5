@@ -341,6 +341,7 @@ body:not([data-view="home"]) .topbar { display: none; }
 .calendar-overview-actions .btn { min-height: 34px; padding: 4px 8px; border: 0; background: transparent; color: var(--blue); font-size: 13px; font-weight: 650; }
 .calendar-note { display: flex; align-items: center; justify-content: space-between; gap: 8px; color: var(--muted); font-size: 12px; }
 .day-status { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 5px; }
+.bedside-day-status { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 .calendar-record-heading, .calendar-page .card > h2 { margin-bottom: 9px; }
 
 .activity-config { margin-top: 14px; }

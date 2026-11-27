@@ -186,21 +186,26 @@ function summaryRows(options, records, instant, includeTemporary) {
   for (const department of departments) {
     for (const activity of types) {
       const selected = records.filter(record => record.deptId === department.id && record.type === activity);
-      const scheduledMetrics = scheduled.has(activity) && !teacherId;
       const temporaryMetrics = activity === 'other' && !teacherId;
-      const tasks = scheduledMetrics || temporaryMetrics ? (state.tasks || []).filter(task =>
+      const goalMetrics = !teacherId;
+      const taskScope = goalMetrics ? (state.tasks || []).filter(task =>
         task.type === activity && task.deptId === department.id
         && task.active !== false && !task.cancelledAt
-        && (!temporaryMetrics || (task.source === 'temporary' && (!activityTypeId || task.activityTypeId === activityTypeId)))
+        && (!activityTypeId || task.activityTypeId === activityTypeId)
         && withinRange(activity === 'bedside' ? task.week : task.date))
         .map(task => ({ ...task, status: taskStore.status(task, state) })) : [];
+      const singles = temporaryMetrics ? taskScope.filter(task => task.source === 'temporary') : [];
+      const tasks = temporaryMetrics ? taskScope.filter(task => task.source === 'recurring') : taskScope;
+      const scheduledMetrics = !teacherId && (scheduled.has(activity) || tasks.length > 0);
       const done = task => task.status === 'done' || task.status === 'late';
       const ended = scheduledMetrics ? tasks.filter(task => {
-        const cutoff = RoundStore.addDays(activity === 'bedside' ? task.week : task.date, activity === 'bedside' ? 7 : 2);
+        const cutoff = RoundStore.addDays(activity === 'bedside' ? task.week : task.date,
+          activity === 'bedside' ? 7 : activity === 'teaching' ? 2 : 1);
         return Date.parse(cutoff + 'T00:00:00+08:00') <= timestamp;
       }) : [];
-      const plans = temporaryMetrics ? (state.activityPlans || []).filter(plan =>
+      const plans = goalMetrics ? (state.activityPlans || []).filter(plan =>
         plan.active !== false && plan.deptId === department.id && validDate(plan.from) && validDate(plan.to)
+        && (plan.type || 'other') === activity
         && (!from || plan.from >= from) && (!to || plan.to <= to)
         && (!activityTypeId || plan.activityTypeId === activityTypeId)) : [];
       const { target: planTarget, completed: planDone } = RoundStore.activityPlanProgress(plans, selected);
@@ -221,7 +226,7 @@ function summaryRows(options, records, instant, includeTemporary) {
         ? [row.total, row.done, row.wait, row.missed, rate(row.done, row.total),
           row.ended, row.endedDone, rate(row.endedDone, row.ended)]
         : Array(8).fill('');
-      const planValues = temporaryMetrics && planTarget
+      const planValues = goalMetrics && planTarget
         ? [planTarget, planDone, rate(planDone, planTarget)] : Array(3).fill('');
       const participationValues = scheduled.has(activity) ? ['', ''] : [row.teachers, rate(row.count, recordTotal)];
       row.cells = [department.name, labels[activity], row.count,
@@ -230,17 +235,22 @@ function summaryRows(options, records, instant, includeTemporary) {
         ...taskValues, ...planValues, ...participationValues];
       if (includeTemporary) {
         row.cells.push(...(temporaryMetrics
-          ? [row.total, row.done, row.wait, row.missed, tasks.filter(task => task.status === 'late').length]
+          ? [singles.length, singles.filter(done).length, singles.filter(task => ['waiting', 'due', 'grace'].includes(task.status)).length,
+            singles.filter(task => task.status === 'overdue').length, singles.filter(task => task.status === 'late').length]
           : Array(5).fill('')));
       }
+      const late = tasks.filter(task => task.status === 'late').length;
+      row.cells.push(...(scheduledMetrics ? [row.done - late, late] : ['', '']));
       scoped.push(row);
     }
   }
   const taskMetrics = scheduled.has(type) && !teacherId;
+  const activityCycleMetrics = RoundStore.directReportTypes.includes(type) && !teacherId && scoped.some(row => row.total > 0);
   const allowedSorts = new Set(['department', 'count',
     ...(taskMetrics ? ['total', 'done', 'wait', 'missed', 'fullRate', 'ended', 'endedDone', 'expiredRate'] : []),
+    ...(activityCycleMetrics ? ['fullRate'] : []),
     ...(type && !scheduled.has(type) ? ['teachers', 'share'] : []),
-    ...(type === 'other' && !teacherId ? ['planTarget', 'planDone', 'planRate'] : [])]);
+    ...(RoundStore.types.includes(type) && !teacherId ? ['planTarget', 'planDone', 'planRate'] : [])]);
   const wantedSort = options.sort === 'rate' ? 'fullRate' : options.sort;
   const sort = allowedSorts.has(wantedSort) ? wantedSort : taskMetrics ? 'fullRate' : 'count';
   scoped.sort((first, second) => {
@@ -254,7 +264,7 @@ function summaryRows(options, records, instant, includeTemporary) {
       '已到期应做任务数', '已到期完成任务数', '已到期任务完成率', '活动计划次数', '计划内完成次数', '活动计划达成率',
       '参与教师数', '科室占比', ...(includeTemporary ? [
         '临时任务总数', '临时任务完成数（含补报）', '临时任务待完成数', '临时任务逾期未完成数', '临时任务补报完成数',
-      ] : [])],
+      ] : []), '正常完成任务数', '补报完成任务数'],
     ...scoped.map(row => row.cells),
   ];
 }
@@ -268,6 +278,7 @@ function buildWorkbook(options) {
   const summary = summaryRows(options, records, instant, includeTemporary);
   const summaryWidths = [20, 22, 18, 15, 15, 20, 24, 34, 18, 24, 18, 24, 22, 22, 22, 24, 20, 22, 22, 18, 18];
   if (includeTemporary) summaryWidths.push(18, 28, 22, 26, 24);
+  summaryWidths.push(23, 23);
   const detail = [['记录编号', '活动日期', '科室', '带教教师', '教学活动', '活动类型', '主题', '参与人员',
     '上报人', '提交时间', '活动说明', '纪要状态', '原始转写', '纪要正文', '附件数', '计划任务编号']];
   for (const record of records) {
@@ -317,6 +328,18 @@ function recordForExport(record, state) {
   return source;
 }
 
+function recordFacts(source, state) {
+  const facts = [
+    ['记录编号', source.id], ['教学活动', labels[source.type] || source.type], ['活动日期', source.date],
+    ['科室', named(state.departments, source.deptId)], ['带教教师', RoundStore.recordTeacherName(state, source) || source.teacherId || ''],
+    ['上报人', RoundStore.recordReporterName(state, source) || source.userId], ['提交时间', chinaTime(source.submittedAt)],
+    ['状态', source.voidedAt ? '已撤销' : source.completion === 'late' ? '补报完成' : '已上报'],
+    ['参与人员', Array.isArray(source.participants) ? source.participants.join('、') : source.participants],
+  ];
+  if (source.type === 'other') facts.push(['活动类型', named(state.activityTypes, source.activityTypeId)]);
+  return facts;
+}
+
 function buildRecordHtml({ record, state, baseUrl, attachmentLinks }) {
   let origin = '';
   if (baseUrl !== undefined) {
@@ -340,14 +363,6 @@ function buildRecordHtml({ record, state, baseUrl, attachmentLinks }) {
       fail(400, 'EXPORT_ATTACHMENT_PATH_INVALID', '归档材料路径无效。');
     }
   }
-  const facts = [
-    ['记录编号', source.id], ['教学活动', labels[source.type] || source.type], ['活动日期', source.date],
-    ['科室', named(state.departments, source.deptId)], ['带教教师', RoundStore.recordTeacherName(state, source) || source.teacherId || ''],
-    ['上报人', RoundStore.recordReporterName(state, source) || source.userId], ['提交时间', chinaTime(source.submittedAt)],
-    ['状态', source.voidedAt ? '已撤销' : source.completion === 'late' ? '补报完成' : '已上报'],
-    ['参与人员', Array.isArray(source.participants) ? source.participants.join('、') : source.participants],
-  ];
-  if (source.type === 'other') facts.push(['活动类型', named(state.activityTypes, source.activityTypeId)]);
   const block = (title, value) => '<section><h2>' + escapeXml(title) + '</h2><p class="text">' + escapeXml(value || '未填写') + '</p></section>';
   return '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
     + '<title>' + escapeXml(source.topic || '教学活动记录') + '</title>'
@@ -359,7 +374,7 @@ function buildRecordHtml({ record, state, baseUrl, attachmentLinks }) {
     + '<h1>' + escapeXml(source.topic || '教学活动记录') + '</h1><p class="hint">'
     + (archive ? '本归档含当前记录版本的文字和材料。解压后打开 record.html 可离线查看，也可使用浏览器打印。更正历史中的旧版材料请回系统查阅。'
       : '可使用浏览器打印功能打印此记录。文字可离线保存，附件需另行下载。') + '</p>'
-    + '<dl>' + facts.map(([title, value]) => '<dt>' + escapeXml(title) + '</dt><dd>' + escapeXml(value || '—') + '</dd>').join('') + '</dl>'
+    + '<dl>' + recordFacts(source, state).map(([title, value]) => '<dt>' + escapeXml(title) + '</dt><dd>' + escapeXml(value || '—') + '</dd>').join('') + '</dl>'
     + block('活动说明', source.notes) + block('原始转写', source.memo?.transcript)
     + block('纪要' + (source.memo?.status === 'confirmed' ? '（已确认）' : '（草稿）'), source.memo?.text)
     + '<section><h2>现场材料</h2><p class="hint">'
@@ -370,6 +385,49 @@ function buildRecordHtml({ record, state, baseUrl, attachmentLinks }) {
       + '" download="' + escapeXml(archive ? attachmentLinks[attachment.id].slice('attachments/'.length) : attachment.name) + '">'
       + escapeXml(attachment.name) + '</a> · ' + escapeXml(attachment.type) + '</li>').join('') + '</ul>' : '<p>暂无附件</p>')
     + '</section></body></html>';
+}
+
+function buildRecordPdfHtml({ record, state, photoUrls }) {
+  const source = recordForExport(record, state);
+  const title = escapeXml(source.topic || '教学活动记录');
+  const confirmed = source.memo?.status === 'confirmed' && Boolean(source.memo.text?.trim());
+  const materials = source.attachments || [];
+  const photos = materials.filter(item => item.type?.startsWith('image/'));
+  const otherFiles = materials.filter(item => !item.type?.startsWith('image/'));
+  const info = recordFacts(source, state).filter(([label, value]) => label !== '参与人员' || value);
+  return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src file:; base-uri 'none'; form-action 'none'">
+    <title>${title}</title>
+    <style>
+      @page { size: A4; margin: 15mm; }
+      body { margin: 0; color: #17283a; font: 11pt/1.65 "Microsoft YaHei", "Noto Sans CJK SC", sans-serif; overflow-wrap: anywhere; }
+      header { border-bottom: 2px solid #27578c; padding-bottom: 4mm; }
+      h1 { margin: 1mm 0 0; font-size: 21pt; line-height: 1.35; }
+      h2 { font-size: 13pt; margin: 5mm 0 2mm; }
+      h1, h2, dt { break-after: avoid; }
+      p { margin: 0 0 2mm; }
+      .secondary, dt, figcaption { color: #526273; }
+      dl { display: grid; grid-template-columns: 1fr 1fr; gap: 1.8mm 6mm; margin: 4mm 0; }
+      dl div { border-bottom: 1px solid #dbe3eb; padding: 1mm 0; break-inside: avoid; }
+      dt, figcaption { font-size: 9pt; }
+      dd { margin: 0; }
+      .text { white-space: pre-wrap; }
+      figure { display: inline-block; vertical-align: top; width: 47%; margin: 0 2% 4mm 0; break-inside: avoid; }
+      img { display: block; max-width: 100%; max-height: 62mm; object-fit: contain; margin-bottom: 1mm; }
+      ul { margin-top: 0; }
+    </style></head><body>
+    <header><div class="secondary">教学活动记录</div><h1>${title}</h1></header>
+    <dl>${info.map(([label, value]) => `<div><dt>${escapeXml(label)}</dt><dd>${escapeXml(value || '—')}</dd></div>`).join('')}</dl>
+    ${source.notes ? `<section><h2>活动说明</h2><p class="text">${escapeXml(source.notes)}</p></section>` : ''}
+    <section><h2>纪要</h2>${confirmed ? `<p class="text">${escapeXml(source.memo.text)}</p>`
+      : '<p class="secondary">纪要待确认</p>'}</section>
+    <section><h2>现场照片</h2>${photos.length ? photos.map(photo => {
+      const url = photoUrls.get(photo.id);
+      return url ? `<figure><img src="${escapeXml(url)}" alt=""><figcaption>${escapeXml(photo.name)}</figcaption></figure>`
+        : `<p class="secondary">${escapeXml(photo.name)}（图片文件不可用）</p>`;
+    }).join('') : '<p class="secondary">未上传照片</p>'}</section>
+    ${otherFiles.length ? `<section><h2>其他材料</h2><ul>${otherFiles.map(item => `<li>${escapeXml(item.name)}</li>`).join('')}</ul></section>` : ''}
+    </body></html>`;
 }
 
 function buildRecordArchive({ record, state, attachments }) {
@@ -427,4 +485,4 @@ function buildRecordArchive({ record, state, attachments }) {
   return zip(entries);
 }
 
-module.exports = { buildWorkbook, buildRecordHtml, buildRecordArchive };
+module.exports = { buildWorkbook, buildRecordHtml, buildRecordPdfHtml, buildRecordArchive };

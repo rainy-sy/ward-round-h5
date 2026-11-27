@@ -1,7 +1,7 @@
 (function (global) {
   'use strict';
 
-  const typeNames = { teaching: '教学查房', bedside: '床头带教' };
+  const typeNames = global.RoundStore.labels;
   const weekdays = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
 
   function element(tag, className, text) {
@@ -30,11 +30,12 @@
     return node;
   }
 
-  function scheduleText(rule) {
-    const day = rule.type === 'bedside' ? weekdays[rule.offsetDays]
-      : rule.offsetDays === 0 ? '查房当天'
-        : rule.offsetDays === 1 ? '查房次日' : '查房前 ' + Math.abs(rule.offsetDays) + ' 天';
-    return day + ' ' + rule.at;
+  function reminderDay(type, offsetDays) {
+    if (type === 'bedside') return weekdays[offsetDays];
+    const activity = type === 'teaching' ? '查房' : '活动';
+    if (offsetDays === 0) return activity + '当天';
+    if (offsetDays === 1) return activity + '次日';
+    return activity + '前 ' + Math.abs(offsetDays) + ' 天';
   }
 
   function timeText(value) {
@@ -60,6 +61,7 @@
     const jobs = [...(state.notificationJobs || [])]
       .sort((first, second) => second.createdAt.localeCompare(first.createdAt)).slice(0, 100);
     const nameOf = (items, id, fallback) => items?.find((item) => item.id === id)?.name || fallback;
+    root.append(element('p', 'muted', '有日期的周期任务和单次任务可以设置提醒，发给本科室所有有上报权限的在用账号。有人完成上报后，系统取消该任务待发送的提醒。'));
     root.append(element('p', 'muted', '当前尚未配置钉钉工作通知。规则检查只生成待接入提醒，队列中的条目尚未发送。'));
     const scheduler = state.reminderScheduler;
     const automatic = element('div', 'stack');
@@ -129,11 +131,7 @@
     function setOffsets(value = 0) {
       offset.replaceChildren();
       const values = type.value === 'bedside' ? [0, 1, 2, 3, 4, 5, 6] : [-7, -6, -5, -4, -3, -2, -1, 0, 1];
-      for (const number of values) {
-        const label = type.value === 'bedside' ? weekdays[number]
-          : number === 0 ? '查房当天' : number === 1 ? '查房次日' : '查房前 ' + Math.abs(number) + ' 天';
-        offset.add(new Option(label, number));
-      }
+      for (const number of values) offset.add(new Option(reminderDay(type.value, number), number));
       offset.value = String(values.includes(Number(value)) ? Number(value) : 0);
     }
 
@@ -192,7 +190,7 @@
       const details = element('div', 'rule-main');
       details.append(element('strong', '', (typeNames[rule.type] || '教学任务') + ' · '
         + (rule.deptId ? nameOf(state.departments, rule.deptId, '原科室') : '全部启用科室')));
-      details.append(element('p', 'muted', scheduleText(rule) + ' · ' + (rule.enabled ? '已启用' : '已停用')));
+      details.append(element('p', 'muted', reminderDay(rule.type, rule.offsetDays) + ' ' + rule.at + ' · ' + (rule.enabled ? '已启用' : '已停用')));
       const buttons = element('div', 'rule-actions');
       const editButton = button('编辑', 'quiet');
       editButton.onclick = () => { edit(rule); form.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); };

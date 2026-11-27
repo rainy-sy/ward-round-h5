@@ -32,7 +32,7 @@
     return '/api/records/' + encodeURIComponent(String(id)) + '/export';
   }
 
-  function renderTrend(host, { state, type, from, to, deptId, teacherId, activityTypeId, app }) {
+  function renderTrend(host, { state, type, from, to, deptId, teacherId, activityTypeId, app, tasks }) {
     const escape = value => app.escape(String(value ?? ''));
     const error = message => { host.innerHTML = '<p class="flow-error" role="alert">' + escape(message) + '</p>'; };
     if (!validDate(from) || !validDate(to) || from > to || Date.parse(to) - Date.parse(from) >= 366 * dayMs) {
@@ -47,37 +47,67 @@
       error('所选条件不在当前可查看范围内。');
       return;
     }
+    const taskTrend = Array.isArray(tasks);
+    const bedside = taskTrend && type === 'bedside';
+    const weekly = bedside || (Date.parse(to) - Date.parse(from)) / dayMs + 1 > 45;
+    const heading = taskTrend
+      ? (bedside ? '床头带教任务趋势' : '教学查房任务趋势')
+      : (weekly ? '每周有效记录次数' : '每日有效记录次数');
+    const series = taskTrend
+      ? [{ label: '计划任务', color: '#2469bd' }, { label: bedside ? '已达标' : '已完成', color: '#148264' }]
+      : [{ label: '有效记录次数', color: '#2469bd' }];
+    const unit = taskTrend ? '项' : '次';
     const allowedDepartments = new Set(state.departments.map(item => item.id));
-    const records = state.records.filter(record => !record.voidedAt && allowedDepartments.has(record.deptId)
+    const data = taskTrend ? tasks.filter(task => {
+      const date = bedside ? task.week : task.date;
+      return validDate(date) && date >= from && date <= to;
+    }) : state.records.filter(record => !record.voidedAt && allowedDepartments.has(record.deptId)
       && types.has(record.type) && validDate(record.date) && record.date >= from && record.date <= to
       && (!type || type === 'all' || record.type === type) && (!deptId || record.deptId === deptId)
       && (!teacherId || record.teacherId === teacherId)
       && (!activityTypeId || (record.type === 'other' && record.activityTypeId === activityTypeId)));
-    const weekly = (Date.parse(to) - Date.parse(from)) / dayMs + 1 > 45;
+    if (!data.length) {
+      host.innerHTML = '<h2>' + heading + '</h2><p class="empty" data-trend-empty>'
+        + (taskTrend ? '所选条件暂无计划任务。' : '所选条件暂无有效记录。') + '</p>';
+      return;
+    }
     const step = weekly ? 7 : 1;
-    const start = weekly ? weekStart(from) : from;
+    const firstWeek = weekly ? weekStart(from) : from;
+    const start = bedside && firstWeek < from ? addDays(firstWeek, 7) : firstWeek;
     const buckets = [];
     for (let date = start; date <= to; date = addDays(date, step)) {
-      const firstDate = date < from ? from : date;
-      const lastDate = addDays(date, step - 1) > to ? to : addDays(date, step - 1);
+      const firstDate = !bedside && date < from ? from : date;
+      const bucketEnd = addDays(date, step - 1);
+      const lastDate = !bedside && bucketEnd > to ? to : bucketEnd;
       buckets.push({
         key: date,
         label: weekly ? firstDate + ' 至 ' + lastDate : date,
         short: firstDate.slice(5),
-        count: 0,
+        counts: series.map(() => 0),
       });
     }
     const indexed = new Map(buckets.map(bucket => [bucket.key, bucket]));
-    for (const record of records) indexed.get(weekly ? weekStart(record.date) : record.date).count++;
-    const maximum = Math.max(1, ...buckets.map(bucket => bucket.count));
-    const width = Math.max(560, buckets.length * 34 + 72);
+    let completed = 0;
+    for (const item of data) {
+      const date = bedside ? item.week : item.date;
+      const bucket = indexed.get(weekly ? weekStart(date) : date);
+      bucket.counts[0]++;
+      if (taskTrend && (item.status === 'done' || item.status === 'late')) {
+        bucket.counts[1]++;
+        completed++;
+      }
+    }
+    const maximum = Math.max(1, ...buckets.flatMap(bucket => bucket.counts));
+    const width = Math.max(320, buckets.length * (taskTrend ? 48 : 34) + 72);
     const height = 250;
     const plotHeight = 154;
     const left = 44;
     const bottom = 192;
     const available = width - left - 20;
     const stride = available / buckets.length;
-    const barWidth = Math.min(24, stride * 0.65);
+    const groupWidth = Math.min(series.length * 26, stride * 0.75);
+    const barStep = groupWidth / series.length;
+    const barWidth = barStep - 2;
     const titleId = 'round-trend-title-' + (++sequence);
     const descriptionId = 'round-trend-description-' + sequence;
     const ticks = [...new Set([0, Math.ceil(maximum / 2), maximum])].sort((a, b) => a - b);
@@ -88,27 +118,38 @@
     }).join('');
     const labelEvery = Math.max(1, Math.ceil(buckets.length / 12));
     const bars = buckets.map((bucket, index) => {
-      const x = left + index * stride + (stride - barWidth) / 2;
-      const barHeight = (bucket.count / maximum) * plotHeight;
-      return '<rect x="' + x.toFixed(2) + '" y="' + (bottom - barHeight).toFixed(2)
-        + '" width="' + barWidth.toFixed(2) + '" height="' + barHeight.toFixed(2) + '" rx="2" fill="#2469bd"><title>'
-        + escape(bucket.label + '，' + bucket.count + ' 次') + '</title></rect>'
-        + (index % labelEvery === 0 || index === buckets.length - 1
-          ? '<text x="' + (x + barWidth / 2).toFixed(2) + '" y="216" text-anchor="middle" fill="#52647a" font-size="11">'
+      const center = left + (index + 0.5) * stride;
+      const group = bucket.counts.map((count, position) => {
+        const x = center - groupWidth / 2 + position * barStep + 1;
+        const barHeight = (count / maximum) * plotHeight;
+        return '<rect x="' + x.toFixed(2) + '" y="' + (bottom - barHeight).toFixed(2)
+          + '" width="' + barWidth.toFixed(2) + '" height="' + barHeight.toFixed(2) + '" rx="2" fill="' + series[position].color + '"><title>'
+          + escape(bucket.label + ' ' + series[position].label + ' ' + count + ' ' + unit) + '</title></rect>';
+      }).join('');
+      return group + (index % labelEvery === 0 || index === buckets.length - 1
+          ? '<text x="' + center.toFixed(2) + '" y="216" text-anchor="middle" fill="#52647a" font-size="11">'
             + escape(bucket.short) + '</text>' : '');
     }).join('');
-    const heading = weekly ? '每周有效记录次数' : '每日有效记录次数';
-    host.innerHTML = '<h2>' + heading + '</h2><p class="muted">按活动日期统计已保存且有效的记录，每条计一次。'
-      + (weekly ? '每周从周一开始，首尾周按所选日期截取。' : '') + '合计 ' + records.length + ' 次。</p>'
+    const explanation = taskTrend
+      ? (bedside ? '按周一归属，每个科室每周计一项任务。' : '按计划执行日期统计，补报计入原任务日期。')
+        + '计划 ' + data.length + ' 项，' + series[1].label + ' ' + completed + ' 项。'
+      : '按活动日期统计已保存且有效的上报记录，每条计一次。'
+        + (weekly ? '每周从周一开始，首尾周按所选日期截取。' : '') + '合计 ' + data.length + ' 次。';
+    const legend = taskTrend ? '<p class="muted">' + series.map(item => '<span aria-hidden="true" style="color:'
+      + item.color + '">●</span> ' + item.label).join('&emsp;') + '</p>' : '';
+    const description = buckets.map(bucket => bucket.label + '，' + bucket.counts.map((count, position) =>
+      series[position].label + ' ' + count + ' ' + unit).join('，')).join('。');
+    host.innerHTML = '<h2>' + heading + '</h2><p class="muted">' + explanation + '</p>' + legend
       + '<div style="overflow-x:auto"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ' + width + ' ' + height
       + '" role="img" aria-labelledby="' + titleId + ' ' + descriptionId + '" style="display:block;width:100%;min-width:'
       + width + 'px;height:auto"><title id="' + titleId + '">' + heading + '</title><desc id="' + descriptionId + '">'
-      + escape(from + ' 至 ' + to + '。纵轴为有效记录次数。' + buckets.map(bucket => bucket.label + '：' + bucket.count + ' 次').join('；'))
-      + '</desc>' + axes + bars + '<text x="12" y="20" fill="#52647a" font-size="12">次数</text></svg></div>'
-      + (!records.length ? '<p class="muted">所选条件暂无有效记录。</p>' : '')
+      + escape(explanation + description) + '</desc>' + axes + bars
+      + '<text x="12" y="20" fill="#52647a" font-size="12">' + (taskTrend ? '任务数' : '记录数') + '</text></svg></div>'
       + '<details><summary>查看趋势数据</summary><div class="flow-table-scroll"><table class="flow-table">'
-      + '<caption>' + heading + '</caption><thead><tr><th scope="col">日期范围</th><th scope="col">有效记录次数</th></tr></thead><tbody>'
-      + buckets.map(bucket => '<tr><th scope="row">' + escape(bucket.label) + '</th><td>' + bucket.count + '</td></tr>').join('')
+      + '<caption>' + heading + '</caption><thead><tr><th scope="col">日期范围</th>'
+      + series.map(item => '<th scope="col">' + item.label + '</th>').join('') + '</tr></thead><tbody>'
+      + buckets.map(bucket => '<tr><th scope="row">' + escape(bucket.label) + '</th>'
+        + bucket.counts.map(count => '<td>' + count + '</td>').join('') + '</tr>').join('')
       + '</tbody></table></div></details>';
   }
 

@@ -65,14 +65,13 @@
 .settings-plan-actions {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 10px;
+  justify-content: flex-end;
   margin-block-end: 10px;
 }
-.settings-plan-actions .muted { font-size: 11px; color: #999999; }
 .task-create-card > .muted { margin-top: 4px; }
 .task-create-form.settings-period-form { margin: 14px 0 0; }
 .task-create-form .field { min-width: 0; }
+.task-create-form output { color: var(--ink); font-weight: 650; }
 .task-create-form .field :is(input, select, textarea) { font-size: 16px; }
 .task-create-fields { display: grid; gap: 14px; }
 .task-create-once { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 13px; }
@@ -83,16 +82,17 @@
   .task-create-form .field-grid, .task-create-once { grid-template-columns: minmax(0, 1fr); gap: 8px; }
   .task-create-form .form-actions .btn { flex: 1; }
 }
-.settings-periods { gap: 10px; }
-.settings-period-card { border-inline-start: 4px solid var(--line); }
-.settings-period-card.teaching { border-inline-start-color: var(--blue); }
-.settings-period-card.bedside { border-inline-start-color: var(--green); }
-.settings-period-heading { display: flex; gap: 8px; justify-content: space-between; align-items: center; }
-.settings-period-card > .muted { margin-top: 6px; }
-.settings-period-days { margin-top: 12px; }
-.settings-period-days h3 { margin-bottom: 6px; font-size: 13px; }
+.arrangements .field { min-width: 0; }
+.arrangements-list { display: grid; }
+.arrangement-row { gap: 5px 10px; }
+.arrangement-row .rule-actions { justify-content: flex-end; }
+.arrangement-row .arrangement-note { white-space: pre-wrap; overflow-wrap: anywhere; }
+@media (max-width: 440px) {
+  .arrangement-row { display: block; }
+  .arrangement-row .rule-actions { margin-top: 3px; }
+}
 .settings-weekday-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 4px; }
-.settings-weekday-grid span, .settings-weekday-grid > button {
+.settings-weekday-grid span {
   display: grid;
   place-items: center;
   min-height: 35px;
@@ -104,9 +104,6 @@
   font-size: 12px;
   white-space: nowrap;
 }
-.settings-weekday-grid > button { padding-inline: 0; cursor: pointer; }
-.settings-weekday-grid > button:hover { background: var(--blue-soft); border-color: #9ecbff; color: var(--blue-deep); }
-.settings-weekday-grid .is-configured { background: var(--blue-soft); border: 1px solid #a9d3ff; color: var(--blue-deep); font-weight: 600; }
 .settings-weekday-grid label { position: relative; }
 .settings-weekday-grid input {
   position: absolute;
@@ -125,9 +122,6 @@
 .settings-departments > div { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
 .settings-departments .check-field { min-height: 32px; overflow-wrap: anywhere; }
 .settings-departments input { flex-shrink: 0; }
-.settings-rules { margin-top: 10px; }
-.settings-rules > .muted { margin-top: 6px; }
-.settings-rules .rule-row { margin-top: 2px; }
 .admin-extension .admin-section { padding: 0; }
 .admin-summary {
   display: flex;
@@ -164,8 +158,6 @@
 .admin-item > [role="alert"] { grid-column: 1 / -1; }
 .admin-plan-hint { grid-column: 1 / -1; }
 .admin-goal-intro { padding-inline: 2px; }
-.temporary-task-wide { grid-column: 1 / -1; }
-.temporary-task-note { white-space: pre-wrap; }
 .admin-application { border-top: 1px solid #e3eaf3; padding-top: 15px; }
 .admin-application > .btn { justify-self: start; }
 .admin-roles { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; padding: 10px; border: 1px solid #e3eaf3; border-radius: 9px; margin: 0; }

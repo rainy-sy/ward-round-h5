@@ -127,6 +127,8 @@
       const to = parseDate(params.to);
       return [from, to && to >= from ? to : (monthEnd >= from ? monthEnd : from)];
     }
+    const reportDate = view === 'report' && parseDate(params.date);
+    if (reportDate && reportDate <= today) return [reportDate, reportDate];
     const yesterday = RoundStore.addDays(today, -1);
     const week = RoundStore.weekStart(today);
     return view === 'home' ? [yesterday < week ? yesterday : week, RoundStore.addDays(today, 7)] : [today, today];
@@ -291,7 +293,8 @@
         const data = await store.load(from, to, routeRequest.signal, {
           recordId: view === 'record' ? params.id : undefined,
           taskId: view === 'report' ? params.taskId : undefined,
-          manageTemporary: view === 'settings' && params.section === 'temporary' ? '1' : undefined,
+          manageTemporary: view === 'settings' && (['schedule', 'temporary'].includes(params.section)
+            || params.editTask || params.adminSection === 'temporaryTasks') ? '1' : undefined,
           workbench: view === 'home' ? '1' : undefined
         });
         if (!viewApp.isCurrent()) return;

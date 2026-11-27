@@ -75,15 +75,16 @@ function createReminders({
         offsetDays: fields.offsetDays === undefined ? existing?.offsetDays : fields.offsetDays,
         enabled: fields.enabled === undefined ? existing?.enabled ?? true : fields.enabled
       };
-      if (!['teaching', 'bedside'].includes(rule.type)) fail(400, '只有教学查房和床头带教可设置任务提醒。');
+      if (!RoundStore.types.includes(rule.type)) fail(400, '请选择有效的教学活动。');
       if (typeof rule.enabled !== 'boolean') fail(400, '提醒启用状态格式不正确。');
       if (typeof rule.at !== 'string' || !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(rule.at)) {
         fail(400, '提醒时间须使用 00:00 至 23:59 的格式。');
       }
-      const minimum = rule.type === 'teaching' ? -7 : 0;
-      const maximum = rule.type === 'teaching' ? 1 : 6;
+      const weekly = rule.type === 'bedside';
+      const minimum = weekly ? 0 : -7;
+      const maximum = weekly ? 6 : 1;
       if (!Number.isInteger(rule.offsetDays) || rule.offsetDays < minimum || rule.offsetDays > maximum) {
-        fail(400, rule.type === 'teaching' ? '教学查房提醒日期须在计划日前 7 天至次日。' : '床头带教提醒日期须在周一至周日。');
+        fail(400, weekly ? '床头带教提醒日期须在周一至周日。' : '提醒日期须在任务日期前 7 天至次日。');
       }
       if (typeof rule.deptId !== 'string') fail(400, '请选择有效的提醒科室。');
       const department = rule.deptId && (state.departments || []).find((item) => item.id === rule.deptId);
@@ -126,17 +127,18 @@ function createReminders({
   }
 
   function taskContext(state, task, timestamp) {
-    if (!task || !['teaching', 'bedside'].includes(task.type)
+    if (!task || !RoundStore.types.includes(task.type)
         || task.active === false || task.cancelledAt) return '任务已取消或不再有效';
     if (!(state.departments || []).some((item) => item.id === task.deptId && item.active !== false)) {
       return '任务科室已停用';
     }
     if (!validDate(task.date) || (task.type === 'bedside' && !validDate(task.week))) return '任务日期无效';
     if (['done', 'late'].includes(statusStore.status(task, state, new Date(timestamp)))) return '任务已完成，取消待处理提醒';
-    const cutoff = task.type === 'teaching'
-      ? dateStart(RoundStore.addDays(task.date, 2))
-      : dateStart(RoundStore.addDays(task.week, 7));
-    return timestamp >= cutoff ? '任务上报期限已结束' : '';
+    const cutoff = task.type === 'bedside'
+      ? dateStart(RoundStore.addDays(task.week, 7))
+      : dateStart(RoundStore.addDays(task.date, 2));
+    if (timestamp < cutoff) return '';
+    return RoundStore.directReportTypes.includes(task.type) ? '已过该任务的提醒时段' : '任务上报期限已结束';
   }
 
   function obsoleteJob(state, job, task, rule, recipient, timestamp) {
@@ -263,8 +265,9 @@ function createReminders({
             }
             continue;
           }
-          const type = task.type === 'bedside' ? '床头带教' : '教学查房';
-          const message = `${departments.get(job.deptId) || '本科室'}有一项${type}任务（计划日期 ${task.date}）。请在医院教学查房系统查看待办。`;
+          const type = RoundStore.labels[task.type];
+          const title = task.title ? '「' + task.title + '」' : '';
+          const message = `${departments.get(job.deptId) || '本科室'}有一项${type}任务${title}（计划日期 ${task.date}）。请在医院教学查房系统查看待办。`;
           Object.assign(job, { status: 'sending', channelStatus: 'sending', attemptId: randomUUID(),
             attemptedAt: new Date(timestamp).toISOString(), attempts: (job.attempts || 0) + 1, reason: '' });
           jobs.push({ id: job.id, attemptId: job.attemptId, recipient, message });

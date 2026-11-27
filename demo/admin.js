@@ -93,10 +93,9 @@
       root.append(element('p', 'empty', '管理配置需要教务管理员权限。'));
       return () => { disposed = true; };
     }
-    const temporary = settingsSection === 'temporary';
     const goals = settingsSection === 'goals';
-    if (!app.remote && (!temporary || !app.store.saveTemporaryTask) && (!goals || !app.store.saveActivityPlan)) {
-      const title = temporary ? '临时任务' : goals ? '活动目标' : '业务资料与应用配置';
+    if (!app.remote && (!goals || !app.store.saveActivityPlan)) {
+      const title = goals ? '活动目标' : '业务资料与应用配置';
       const note = element('section', 'card stack');
       note.append(element('h2', '', title), element('p', 'muted', '启动共享服务后可管理' + title + '。'));
       root.append(note);
@@ -141,7 +140,7 @@
       const details = element('details', 'card admin-section');
       // 每个区块归属到「一级分区 + 二级面板」，切页时只显示属于当前页的区块。
       const sectionByKey = { departments: 'departments', teachers: 'teachers',
-        activityTypes: 'activity', activityPlans: 'goals', temporaryTasks: 'temporary',
+        activityTypes: 'activity', activityPlans: 'goals',
         applications: 'system', integrations: 'system' };
       const panelByKey = { applications: 'apps', integrations: 'apps' };
       const owned = sectionByKey[key] === settingsSection
@@ -261,130 +260,27 @@
       }
       emptyList(list, '暂无' + title.replace('管理', '') + '。');
       reset();
-    }
-
-    if (temporary) {
-      const tasks = state.tasks.filter(task => task.source === 'temporary').sort((a, b) => b.date.localeCompare(a.date));
-      const part = section('临时任务', tasks.length + ' 项', 'temporaryTasks');
-
-      const form = element('form', 'stack admin-form');
-      const heading = element('h3');
-      const fields = element('div', 'field-grid');
-      const department = select('deptId', [], '', '请选择科室');
-      const type = select('activityTypeId', [], '', '请选择活动类型');
-      const date = input('date', 'date');
-      const title = input('title');
-      title.maxLength = 80;
-      const note = element('textarea');
-      note.name = 'note';
-      note.maxLength = 500;
-      const titleField = field('任务主题', title);
-      titleField.classList.add('temporary-task-wide');
-      const noteField = field('任务说明（选填）', note);
-      noteField.classList.add('temporary-task-wide');
-      fields.append(field('负责科室', department), field('活动类型', type), field('执行日期', date), titleField, noteField);
-
-      const error = errorMessage();
-      const actions = element('div', 'form-actions');
-      const submit = button('发布任务', 'primary');
-      submit.type = 'submit';
-      const cancel = button('取消编辑', 'quiet');
-      actions.append(submit, cancel);
-      form.append(heading, fields, error, actions);
-      form.hidden = true;
-      const list = element('div', 'admin-list');
-      part.body.append(element('p', 'muted', '发布后，负责科室有权限的人员可从工作台查看任务并上报。新建入口在页面顶部，这里只做查看与撤销。'),
-        form, list);
-
-      let editing;
-      function openTask(item) {
-        editing = item;
-        heading.textContent = item ? '编辑临时任务' : '新建临时任务';
-        submit.textContent = item ? '保存修改' : '发布任务';
-        setOptions(department, departments, item?.deptId, '请选择科室');
-        setOptions(type, activityTypes, item?.activityTypeId, '请选择活动类型');
-        const today = app.today();
-        date.min = item && item.date < today ? item.date : today;
-        date.value = item?.date || today;
-        title.value = item?.title || '';
-        note.value = item?.note || '';
-        error.hidden = true;
-        form.hidden = false;
-        department.focus({ preventScroll: true });
-        form.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
-      }
-      cancel.onclick = () => {
-        form.hidden = true;
-      };
-      form.onsubmit = event => {
-        event.preventDefault();
-        if (!form.reportValidity()) return;
-        if (date.value < app.today() && date.value !== editing?.date) {
-          error.textContent = '调整后的执行日期须为今天或以后。';
-          error.hidden = false;
-          date.focus();
-          return;
-        }
-        const data = {
-          ...(editing ? { id: editing.id } : {}),
-          deptId: department.value, activityTypeId: type.value, date: date.value,
-          title: title.value.trim(), note: note.value.trim()
-        };
-        save(() => app.store.saveTemporaryTask(data), editing ? '临时任务已更新' : '临时任务已发布', error, 'temporaryTasks');
-      };
-
-      for (const task of tasks) {
-        const status = app.store.status(task, state);
-        const row = element('div', 'admin-item');
-        const main = element('div', 'admin-item-main');
-        const label = element('div', 'admin-item-title');
-        label.append(element('strong', '', task.title), element('span', 'pill ' + (status === 'cancelled' ? 'gray' : status),
-          app.statusLabel(status)));
-        main.append(label, element('p', 'muted', [displayName(departments, task.deptId),
-          displayName(activityTypes, task.activityTypeId), task.date].join(' · ')));
-        if (task.note) main.append(element('p', 'muted temporary-task-note', task.note));
-        row.append(main);
-        const rowError = errorMessage();
-        if (['waiting', 'due', 'overdue'].includes(status)) {
-          const rowActions = element('div', 'admin-item-actions');
-          const edit = button('编辑', 'quiet');
-          edit.onclick = () => openTask(task);
-          const revoke = button('撤销', 'danger');
-          revoke.onclick = () => {
-            if (writing || !global.confirm('撤销“' + task.title + '”？科室人员将不再看到这条待办。')) return;
-            save(() => app.store.saveTemporaryTask({ id: task.id, cancel: true }), '临时任务已撤销', rowError, 'temporaryTasks');
-          };
-          rowActions.append(edit, revoke);
-          row.append(rowActions);
-        } else if (status === 'done' || status === 'late') {
-          const record = state.records.find(item => item.taskId === task.id && !item.voidedAt);
-          if (record) {
-            const link = button('看记录', 'quiet');
-            link.onclick = () => app.go('record', { id: record.id });
-            row.append(link);
-          }
-        }
-        row.append(rowError);
-        list.append(row);
-      }
-      emptyList(list, '还没有临时任务。');
-      settleSections();
-      return () => { disposed = true; };
+      const requested = key === 'activityPlans' && items.find(item => item.id === params?.goalId);
+      if (requested) edit(requested);
     }
 
     if (goals) {
       root.append(element('p', 'muted admin-goal-intro',
-        '按科室、活动类型和日期统计有效记录。自主上报和临时任务完成记录都可计入目标。'));
+        '按科室、业务和日期累计有效记录，自主上报与任务上报均可计入目标。'));
       editorSection('活动目标', plans, 'activityPlans', fields => {
         const department = select('deptId', availableOptions(departments), '', '请选择科室');
         const type = select('activityTypeId', availableOptions(activityTypes), '', '请选择活动类型');
+        const business = select('type', RoundStore.types.map(id => ({ id, name: app.label(id) })), 'other');
         const from = input('from', 'date');
         const to = input('to', 'date');
         const target = input('target', 'number');
         target.min = '0';
         target.max = '100000';
         target.step = '1';
-        fields.append(field('科室', department), field('活动类型', type), field('开始日期', from),
+        const activityField = field('活动类型', type);
+        const toggleActivity = () => { activityField.hidden = type.disabled = business.value !== 'other'; };
+        business.onchange = toggleActivity;
+        fields.append(field('科室', department), field('教学业务', business), activityField, field('开始日期', from),
           field('结束日期', to), field('目标次数', target));
         const hint = element('p', 'muted admin-plan-hint', '目标填 0 表示本期无次数要求。统计包含起止日期当天。');
         fields.append(hint);
@@ -394,14 +290,17 @@
             const range = dateRange(state);
             setOptions(department, departments, item?.deptId, '请选择科室');
             setOptions(type, activityTypes, item?.activityTypeId, '请选择活动类型');
+            business.value = item?.type || 'other';
+            toggleActivity();
             from.value = item?.from || range.from;
             to.value = item?.to || range.to;
             to.min = from.value;
             target.value = item?.target ?? '';
           },
-          value: () => ({ deptId: department.value, activityTypeId: type.value, from: from.value, to: to.value, target: Number(target.value) }),
-          existing: item => ({ deptId: item.deptId, activityTypeId: item.activityTypeId, from: item.from, to: item.to, target: item.target }),
-          title: item => displayName(departments, item.deptId) + ' · ' + displayName(activityTypes, item.activityTypeId),
+          value: () => ({ type: business.value, deptId: department.value, activityTypeId: type.disabled ? null : type.value, from: from.value, to: to.value, target: Number(target.value) }),
+          existing: item => ({ type: item.type, deptId: item.deptId, activityTypeId: item.activityTypeId, from: item.from, to: item.to, target: item.target }),
+          title: item => displayName(departments, item.deptId) + ' · ' + ((item.type || 'other') === 'other'
+            ? displayName(activityTypes, item.activityTypeId) : app.label(item.type)),
           description: item => item.from + ' 至 ' + item.to + ' · ' + (Number(item.target) === 0 ? '本期无要求' : '目标 ' + item.target + ' 次')
         };
       }, value => app.store.saveActivityPlan(value));
@@ -527,7 +426,7 @@
     card.append(summary);
     const body = element('div', 'admin-section-body stack');
     card.append(body);
-    body.append(element('p', 'muted', '五个对接通道的代码与入口均已就绪。标注"待接入"的通道无需开发，配置对应环境变量或账号后即可启用。'));
+    body.append(element('p', 'muted', '这里显示各通道的配置状态。听搭转写预留了接入位置，联调时按内部接口文档配置。'));
     root.append(card);
 
     let status;

@@ -35,10 +35,14 @@ function createIntegrations({
   env = process.env,
   fetchImpl = (...args) => fetch(...args),
   timeoutMs = 20000,
-  clock = () => new Date()
+  clock = () => new Date(),
+  transcribeWithTindamate
 } = {}) {
   if (!Number.isInteger(timeoutMs) || timeoutMs < 1000 || timeoutMs > 120000) {
     throw new Error('外部服务超时配置无效。');
+  }
+  if (transcribeWithTindamate !== undefined && typeof transcribeWithTindamate !== 'function') {
+    throw new Error('听搭转写接口须为函数。');
   }
 
   const config = {
@@ -65,7 +69,7 @@ function createIntegrations({
   const ready = {
     dingtalk: Boolean(config.dingtalk.appKey && config.dingtalk.appSecret && config.dingtalk.corpId
       && validDingtalkRedirect(config.dingtalk.redirectUri)),
-    transcribe: Boolean(config.transcribe.url),
+    transcribe: Boolean(transcribeWithTindamate || config.transcribe.url),
     summarize: Boolean(config.summarize.url),
     notify: Boolean(config.notify.webhook)
   };
@@ -83,7 +87,8 @@ function createIntegrations({
       transcribe: {
         configured: ready.transcribe,
         mode: ready.transcribe ? 'ai' : 'manual',
-        detail: ready.transcribe ? 'AI 转写已配置，录音可自动生成原文。' : '未配置转写服务，原文由人工填写。',
+        detail: transcribeWithTindamate ? '已配置听搭转写。'
+          : ready.transcribe ? '已配置兼容转写服务。' : '已预留听搭转写接口，当前可手工填写原文。',
         required: ['WARD_ROUND_AI_TRANSCRIBE_URL', 'WARD_ROUND_AI_TRANSCRIBE_KEY']
       },
       summarize: {
@@ -156,8 +161,30 @@ function createIntegrations({
   }
 
   async function transcribe(audio, mimeType) {
-    if (!ready.transcribe) fail(409, 'AI 转写尚未配置，请人工填写原文。');
+    if (!ready.transcribe) fail(409, '听搭转写待接入，请手工填写原文。');
     if (!audio || typeof audio.arrayBuffer !== 'function') fail(400, '缺少待转写的音频。');
+    const result = transcribeWithTindamate
+      ? await transcribeTindamate(audio, mimeType)
+      : await transcribeCompatible(audio, mimeType);
+    const transcript = text(typeof result === 'string' ? result : result?.transcript);
+    const summary = text(result?.summary);
+    if (!transcript) fail(502, '转写服务未返回文字内容。');
+    return { transcript, source: 'ai', ...(summary ? { summary } : {}) };
+  }
+
+  async function transcribeTindamate(audio, mimeType) {
+    const signal = AbortSignal.timeout(timeoutMs);
+    try {
+      return await transcribeWithTindamate({ audio, mimeType, signal });
+    } catch (error) {
+      if (signal.aborted || ['AbortError', 'TimeoutError'].includes(error?.name)) {
+        fail(504, '听搭转写超时，请稍后重试。');
+      }
+      fail(502, '听搭转写失败，请稍后重试。');
+    }
+  }
+
+  async function transcribeCompatible(audio, mimeType) {
     const form = new FormData();
     const extension = mimeType === 'audio/mp4' ? 'm4a' : 'webm';
     form.append('file', new Blob([await audio.arrayBuffer()], { type: mimeType || 'audio/webm' }),
@@ -168,9 +195,7 @@ function createIntegrations({
       headers: config.transcribe.key ? { Authorization: 'Bearer ' + config.transcribe.key } : {},
       body: form
     });
-    const transcript = text(result.text);
-    if (!transcript) fail(502, '转写服务未返回文字内容。');
-    return { transcript, source: 'ai' };
+    return result?.text;
   }
 
   async function summarize(topic, transcript) {
@@ -218,4 +243,6 @@ function createIntegrations({
   return { status, authUrl, dingtalkIdentity, transcribe, summarize, notify, ruleDraft };
 }
 
-module.exports = { createIntegrations, ruleDraft };
+const maxTranscriptionBytes = 25 * 1024 * 1024;
+
+module.exports = { createIntegrations, ruleDraft, maxTranscriptionBytes };
