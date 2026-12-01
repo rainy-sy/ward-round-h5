@@ -1,0 +1,382 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>医院教学查房 · 当前方案与功能链路</title>
+<style>
+:root{font-family:"Microsoft YaHei UI","PingFang SC",sans-serif;color:#132f43;background:#eef3f7;color-scheme:light}
+*{box-sizing:border-box}
+body{margin:0}
+button,input,select{font:inherit}
+button,select{cursor:pointer}
+button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid #e5a42f;outline-offset:2px}
+[hidden]{display:none!important}
+.top{display:flex;align-items:center;justify-content:space-between;gap:8px;background:#173349;color:#f1f9ff;min-height:55px;padding:10px 20px}
+.top strong{font-size:15px;line-height:1.4}
+.top nav{display:flex;gap:7px;align-items:center}
+.top a,.catalog-toggle{background:#2d4d66;color:#fff;border:1px solid #638098;border-radius:7px;padding:7px 10px;white-space:nowrap;font-size:12px;text-decoration:none}
+.shell{display:grid;grid-template-columns:minmax(0,1fr);min-height:calc(100dvh - 55px);max-width:1390px;margin:auto}
+.shell.show-catalog{grid-template-columns:283px minmax(0,1fr)}
+.catalog{display:none;background:#fff;border-right:1px solid #ccdae4;padding:17px 13px;min-width:0}
+.catalog.open{display:block}
+.catalog-heading{display:flex;align-items:baseline;justify-content:space-between;gap:8px;margin:0 0 12px;font-size:14px;font-weight:700}
+.count{color:#426378;font-size:11px;font-weight:400}
+.catalog input,.catalog select{display:block;width:100%;background:#f8fbfd;color:#183a51;border:1px solid #b6cbd9;border-radius:7px;padding:8px;font-size:13px;min-height:37px}
+.catalog input{margin-bottom:7px}
+.items{max-height:calc(100dvh - 200px);overflow:auto;margin:10px 0 0;padding:0;scrollbar-color:#c0d0dc transparent}
+.group{margin:10px 3px 4px;color:#3d596d;font-size:11px;font-weight:700}
+.item{display:block;padding:8px;color:#22465e;text-decoration:none;border:1px solid transparent;border-radius:6px;font-size:13px;line-height:1.35}
+.item:hover{background:#eff6fb}
+.item[aria-current]{color:#114d78;background:#e8f3fc;border-color:#afd2ea;font-weight:700}
+.empty{color:#536c7e;font-size:13px}
+main{padding:15px 18px 20px;min-width:0}
+.context{display:flex;align-items:center;gap:7px;flex-wrap:wrap;color:#466478;font-size:12px;margin:0 0 4px}
+.context a{color:#285973;text-underline-offset:3px}
+.context .crumb{color:#698292}
+.status{background:#fff3dc;color:#7a5408;padding:3px 6px;border-radius:5px}
+h1{font-size:clamp(22px,3vw,31px);line-height:1.25;margin:0 0 12px;letter-spacing:-.025em}
+.board{--line:#64879e;border:1px solid #bcd0de;border-radius:13px;background:#f9fcfe;
+  background-image:radial-gradient(#809caf31 1px,transparent 1px);background-size:17px 17px;
+  padding:14px 14px 18px;box-shadow:0 5px 18px #10334b0d}
+.path{display:flex;flex-direction:column;align-items:center;margin:auto;max-width:950px}
+.node{background:#fff;border:1px solid #9ab4c6;border-radius:9px;padding:8px 11px;width:min(100%,500px);
+  color:#20455e;box-shadow:0 3px 6px #15364d10;text-align:center}
+.node small{display:block;margin-bottom:3px;font-size:10px;color:#537187;font-weight:700}
+.node strong{display:block;font-size:14px;font-weight:700;line-height:1.4}
+.node.start{background:#eaf5fd;border-color:#99bcd6}
+.node.judgment{background:#fff6df;border-color:#cfab64;color:#604b16}
+.node.judgment small{color:#80652d}
+.arrow{height:21px;width:2px;background:var(--line);position:relative;flex:none}
+.arrow::after,.outcome::after{content:"";position:absolute;bottom:0;left:50%;transform:translateX(-50%);
+  border:5px solid transparent;border-bottom:0;border-top:7px solid var(--line)}
+.branch-grid{display:grid;grid-template-columns:repeat(var(--outcomes),minmax(0,1fr));width:100%;align-items:stretch}
+.branch-grid.single{max-width:510px}
+.outcome{position:relative;min-width:0;padding:23px 5px 0;display:flex;justify-content:center}
+.outcome::before{content:"";position:absolute;left:0;right:0;top:0;border-top:2px solid var(--line)}
+.outcome:first-child::before{left:50%}
+.outcome:last-child::before{right:50%}
+.outcome::after{height:22px;top:0;bottom:auto;border:0;width:2px;background:var(--line)}
+.result{position:relative;flex:1;width:auto;background:#eaf7f1;border-color:#91b9ac}
+.result::before{content:"";position:absolute;top:-8px;left:50%;transform:translateX(-50%);border:5px solid transparent;border-bottom:0;border-top:7px solid var(--line)}
+.result.alt{background:#fff2eb;border-color:#d3aa9b}
+.result strong{font-size:13px;font-weight:600}
+.related{display:inline-block;margin-top:5px;color:#075887;font-size:12px;font-weight:700}
+.bottom{display:flex;gap:10px;justify-content:space-between;align-items:center;margin:12px 0 0}
+.bottom a{padding:7px 10px;border:1px solid #bdcedb;color:#2b526b;background:#fff;border-radius:7px;font-size:12px;text-decoration:none}
+.overview-map{display:grid;grid-template-columns:minmax(0,1fr) minmax(190px,235px);gap:20px;width:100%;max-width:1100px;margin:auto;align-items:start}
+.spine{display:flex;flex-direction:column;align-items:center;min-width:0}
+.graph-link{position:relative;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;
+  width:min(100%,440px);min-height:54px;padding:8px 20px;background:#eaf5fd;color:#18476a;
+  border:1px solid #93b8d2;border-radius:9px;box-shadow:0 3px 6px #15364d14;text-decoration:none;text-align:center}
+.graph-link:hover{border-color:#205e85;background:#ddebfb;box-shadow:0 4px 10px #15364d20}
+.graph-link strong{font-size:15px;line-height:1.3}
+.graph-link small{font-size:11px;color:#45647b}
+.graph-link .go{position:absolute;top:6px;right:8px;font-size:11px;color:#366988}
+.graph-link.primary{background:#e8f6f0;border-color:#8ebcaf;color:#245446}
+.graph-link.setup{background:#f1eef8;border-color:#b7abcb;color:#543d73}
+.gate{width:min(100%,310px)}
+.fork{position:relative;display:grid;grid-template-columns:1fr 1fr;width:min(100%,650px);padding-top:19px;padding-bottom:19px;gap:14px}
+.fork::before,.fork::after{content:"";position:absolute;left:calc(25% - 4px);right:calc(25% - 4px);border-top:2px solid var(--line);pointer-events:none}
+.fork::before{top:0}.fork::after{bottom:0}
+.fork-branch{position:relative;display:flex;min-width:0}
+.fork-branch::before,.fork-branch::after{content:"";position:absolute;left:50%;width:2px;height:19px;background:var(--line)}
+.fork-branch::before{bottom:100%}.fork-branch::after{top:100%}
+.fork .graph-link{width:100%}
+.fork .graph-link::before{content:"";position:absolute;left:50%;top:-7px;transform:translateX(-50%);
+  border:5px solid transparent;border-top:7px solid var(--line);border-bottom:0}
+.support-block{align-self:center;border-left:2px solid #bbaaca;padding-left:14px}
+.support-block .graph-link{min-height:65px}
+.graph-note{margin:8px 4px 1px;color:#526f82;font-size:12px;line-height:1.55}
+.map-root{background:#193d57;color:#f5fcff;border-color:#193d57}
+.map-root small{color:#d1e7f4}
+.tree{width:min(100%,780px);position:relative;align-self:center;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0}
+.tree.single-tree{display:block;width:min(100%,465px)}
+.tree-column{padding:0 10px 0 23px}
+.tree-row{position:relative;display:flex;padding:5px 0}
+.tree::before{content:"";position:absolute;top:0;left:3px;right:calc(50% - 5px);border-top:2px solid var(--line)}
+.tree.single-tree::before{right:50%}
+.tree-row::before{content:"";position:absolute;left:-20px;top:0;bottom:0;border-left:2px solid var(--line)}
+.tree-row:last-child::before{bottom:50%}
+.tree-row::after{content:"";position:absolute;left:-20px;width:20px;top:50%;border-top:2px solid var(--line)}
+.tree-row .graph-link{min-height:47px;width:100%;font-size:13px;text-align:left;align-items:start}
+.tree-row .graph-link strong{font-size:13px}
+.tree-row .graph-link:first-child::before{content:"";position:absolute;left:-8px;top:50%;transform:translateY(-50%);
+  border:5px solid transparent;border-right:0;border-left:7px solid var(--line)}
+.tree-row .graph-link .go{top:50%;transform:translateY(-50%)}
+@media(max-width:650px){
+  .top{min-height:49px;padding:8px 10px}
+  .top strong{font-size:13px}
+  .catalog-toggle,.top a{font-size:11px;padding:6px}
+  .shell,.shell.show-catalog{display:block;min-height:0}
+  .catalog{display:none;padding:13px;border-right:0;border-bottom:1px solid #ccdae4}
+  .catalog.open{display:block}
+  .items{max-height:46dvh}
+  main{padding:12px 9px 16px}
+  .board{padding:11px 11px 13px}
+  .branch-grid:not(.single){display:grid;grid-template-columns:minmax(0,1fr);
+    padding:0 0 0 16px;position:relative}
+  .branch-grid:not(.single)::before{content:"";position:absolute;top:-1px;left:6px;right:50%;border-top:2px solid var(--line)}
+  .branch-grid:not(.single) .outcome{padding:8px 0 0 9px}
+  .branch-grid:not(.single) .outcome::before{border:0;position:absolute;left:-10px;top:0;bottom:0;border-left:2px solid var(--line)}
+  .branch-grid:not(.single) .outcome:last-child::before{bottom:50%;transform:translateY(4px)}
+  .branch-grid:not(.single) .outcome::after{width:17px;height:2px;left:0;top:calc(50% + 4px)}
+  .branch-grid:not(.single) .result::before{border:5px solid transparent;border-right:0;border-left:7px solid var(--line);
+    top:50%;left:-7px;transform:translateY(-50%);border-bottom:5px solid transparent}
+  .branch-grid:not(.single) .result{text-align:left;padding:7px 9px}
+  .node strong{font-size:13px}
+  .overview-map{display:block}
+  .fork{gap:9px}
+  .fork::before,.fork::after{left:calc(25% - 2.5px);right:calc(25% - 2.5px)}
+  .graph-link{padding:7px 13px;min-height:49px}
+  .graph-link strong{font-size:13px}
+  .graph-link small{font-size:10px}
+  .graph-link .go{right:5px;top:4px;font-size:9px}
+  .support-block{margin:14px 0 0;padding-left:8px}
+  .support-block .graph-link{min-height:48px}
+  .tree{display:block}
+  .tree::before{right:50%}
+  .tree-column:not(:last-child) .tree-row:last-child::before{bottom:0}
+  .tree-row .graph-link{min-height:43px}
+}
+</style>
+</head>
+<body>
+<header class="top">
+  <strong>医院教学查房 · 当前方案流程</strong><nav aria-label="流程导航"><a href="#overview">总流程</a><button class="catalog-toggle" type="button" aria-controls="catalog" aria-expanded="false">搜索功能</button></nav>
+</header>
+<div class="shell">
+  <aside class="catalog" id="catalog" aria-label="功能目录">
+    <div class="catalog-heading">功能目录 <span id="count" class="count" aria-live="polite"></span></div>
+    <input type="search" id="search" aria-label="搜索功能" placeholder="搜索功能或链路，例如补报">
+    <select id="area" aria-label="筛选功能模块"><option value="">所有模块</option></select>
+    <nav id="items" class="items" aria-label="跳到功能链"></nav>
+  </aside>
+  <main>
+    <p class="graph-note">2026-12-01 · 当前方案讲解版。按本地系统说明入口、判断条件和保存结果，供产品演示与方案讨论。<a href="医院教学查房上报系统产品需求文档.html">查看完整规则</a> · <a href="医院教学查房上报系统-产品分析脑图.html">查看产品脑图</a></p>
+    <nav class="context" id="crumbs" aria-label="当前位置"></nav>
+    <h1 id="title"></h1>
+    <div class="board" aria-label="功能流程"><div class="path" id="path"></div></div>
+    <nav class="bottom" aria-label="翻看相邻功能"><a id="prev">← 上一条</a><a id="next">下一条 →</a></nav>
+  </main>
+</div>
+<noscript>请启用 JavaScript，使用本地功能目录及箭头链路。</noscript>
+<script>
+const groups = [{"name":"登录与工作台","actor":"系统使用者","items":[{"id":"login","title":"账号密码登录","entry":"打开系统访问地址","actions":["输入用户名和密码","提交登录"],"gate":"账号允许登录且凭证有效？","results":[{"label":"是","text":"建立会话，进入工作台或原目标页","exception":false},{"label":"否","text":"留在登录页，按提示修正后重试","exception":true}]},{"id":"scan","title":"钉钉扫码登录","entry":"登录页 → 钉钉扫码，配置后显示","actions":["扫码确认","服务端识别企业成员"],"gate":"已匹配启用的系统账号？","results":[{"label":"是","text":"进入同一系统账号","exception":false},{"label":"否","text":"拒绝登录，核对绑定或账号状态","exception":true}],"state":"需联调"},{"id":"logout","title":"退出登录","entry":"页面顶部 → 退出","actions":["退出当前账号"],"gate":"服务端结束会话","results":[{"label":"返回","text":"重新登录后才能访问业务","exception":true}]},{"id":"retry","title":"连接中断后重试","entry":"页面显示服务加载或连接失败","actions":["点击重试"],"gate":"恢复连接？","results":[{"label":"是","text":"重新验证会话并加载原页面","exception":false},{"label":"否","text":"保留错误提示","exception":true}]},{"id":"deep-link","title":"直接进入指定任务或记录","entry":"打开业务链接","actions":["检查会话","校验业务、科室及目标数据"],"gate":"符合访问条件？","results":[{"label":"是","text":"定位原任务或原记录","exception":false},{"label":"否","text":"登录或查看错误提示","exception":true}]},{"id":"workbench","title":"工作台查看活动入口","entry":"工作台首页","actions":["加载账号可用应用"],"gate":"根据权限呈现入口","results":[{"label":"科室","text":"看已授权活动和可用统计","exception":false},{"label":"教务","text":"看各活动、统计和管理设置","exception":false}]},{"id":"todo","title":"查看工作台待办","entry":"工作台 → 任务提醒","actions":["先看当前待处理，可展开更多","未来任务在即将开始中单列","点任务定位所属活动和科室"],"gate":"定位活动与科室","results":[{"label":"进入","text":"打开对应日期或任务详情，核对状态后上报","exception":false,"link":"report-save"}]}]},{"name":"教学查房","actor":"科室人员或教务","items":[{"id":"teach-kpi","title":"查看教学查房月度指标","entry":"工作台 → 教学查房","actions":["选择月份和科室"],"gate":"固定任务按计划日、每周次数按窗口首日归属","results":[{"label":"结果","text":"应查＝已完成＋待完成＋逾期。补报计入已完成，计划外记录另计记录数","exception":false}]},{"id":"teach-cal","title":"用日历定位教学查房","entry":"教学查房 → 月历","actions":["选年月、科室，可筛教师","点击日期"],"gate":"按日期读取任务和记录","results":[{"label":"结果","text":"日期详情分已完成、待上报、待补报、未开始、逾期未完成。教师筛选影响记录","exception":false}]},{"id":"teach-report","title":"计划日正常上报","entry":"教学查房 → 日期 → 任务卡","actions":["点击去上报，带入计划查房日","选择实际查房日、教师并填写主题和材料"],"gate":"当前按系统提交时刻判断正常或补报","results":[{"label":"当日提交","text":"记录计划日、实际日和提交时刻，原任务正常完成","exception":false,"link":"record-open"},{"label":"资料有误","text":"修正表单后重试","exception":true},{"label":"次日提交","text":"进入补报规则，实际查房日另行保存","exception":false,"link":"teach-grace"}]},{"id":"teach-grace","title":"次日补报教学查房","entry":"原计划日 → 待补报任务卡","actions":["打开原任务","填写真实发生日期并保存"],"gate":"提交时仍在原计划日之后的次日全天？","results":[{"label":"是","text":"记补报完成并完成原计划任务。实际记录按发生日期查询","exception":false},{"label":"否","text":"原任务逾期，可由教务提供原因后授权补报","exception":true,"link":"teach-grant"}]},{"id":"teach-grant","title":"授权逾期补报","entry":"教务打开逾期的计划教学查房","actions":["填写授权原因","授权窗口默认 48 小时","科室在窗口内填写实际查房日并提交"],"gate":"存在有效的一次性授权？","results":[{"label":"是","text":"成功后消耗一次性授权，记补报并完成原计划任务","exception":false},{"label":"否","text":"逾期状态保持","exception":true}]},{"id":"teach-noschedule","title":"无固定日任务时新建教学查房","entry":"教学查房 → 次数目标上报本次，或无排班新建","actions":["核对活动科室和实际日期","有次数目标时查看进度并上报本次"],"gate":"当日没有本科室固定任务且日期有效？","results":[{"label":"有区间目标","text":"保存教学查房记录并计入匹配目标。固定任务应查数保持原口径","exception":false},{"label":"无区间目标","text":"保存为教学查房中的非查房日记录，现与非教学日入口分别统计","exception":false},{"label":"已有任务","text":"从任务入口处理","exception":true,"link":"teach-report"}],"state":"当前方案，两类计划外入口分别统计"},{"id":"teach-extra","title":"从教学查房转额外查房上报","entry":"教学查房 → 新建非教学日查房","actions":["切到非教学日上报表单"],"gate":"按额外活动保存","results":[{"label":"结果","text":"计入非教学日查房","link":"extra-report","exception":false}]},{"id":"teach-record","title":"回看已完成查房","entry":"已完成任务、近期记录或当日记录","actions":["点记录卡"],"gate":"打开记录详情","results":[{"label":"结果","text":"查看内容、材料、纪要或导出","link":"record-open","exception":false}]}]},{"name":"非教学日查房","actor":"科室人员或教务","items":[{"id":"extra-cal","title":"定位非教学日查房日期","entry":"非教学日查房 → 月历","actions":["切换年月与科室","打开日期"],"gate":"加载当天活动","results":[{"label":"结果","text":"查看当天任务、记录；符合日期条件时可新建","exception":false}]},{"id":"extra-report","title":"自主上报额外查房","entry":"非教学日查房 → 新建查房记录","actions":["选择实际日期和教师","填写主题后提交"],"gate":"命中可关联任务？","results":[{"label":"是","text":"选择关联或独立保存","link":"report-match","exception":false},{"label":"否","text":"直接保存为非教学日有效记录","link":"record-open","exception":true}]},{"id":"extra-todo","title":"从非教学日待办上报","entry":"本月查房待办或当天详情","actions":["点击待办","填写实际内容"],"gate":"安排方式及提交时段？","results":[{"label":"固定日","text":"按时完成或补报完成","exception":false},{"label":"每周次数","text":"窗口内累计，达到目标后完成","exception":false}]},{"id":"extra-find","title":"按日期找额外查房记录","entry":"非教学日查房 → 按日期范围查询","actions":["填写起止日期","查询"],"gate":"日期范围有效？","results":[{"label":"是","text":"返回倒序有效记录，点记录进入详情","exception":false},{"label":"否","text":"提示修改范围","exception":true}]}]},{"name":"床头带教","actor":"科室人员或教务","items":[{"id":"bed-calendar","title":"查看床头带教周历或月历","entry":"床头带教首页","actions":["选科室","切换周历或月历并点击日期"],"gate":"读取所属周任务","results":[{"label":"结果","text":"任务可跨月显示。自然周床头任务按周一计入月份，每周次数按窗口首日计入月份。上月延续任务单列","exception":false}]},{"id":"bed-report","title":"按周目标上报床头带教","entry":"床头带教 → 本周任务 → 去上报","actions":["填写窗口内的实际日期、教师和活动内容","提交"],"gate":"仍在该任务窗口内且累计次数达到要求？","results":[{"label":"达标","text":"例如 2/2，本周任务完成。同日可以有多次有效上报","exception":false},{"label":"未达标","text":"例如 1/2，显示还需一次","exception":true},{"label":"已截止","text":"当前关闭该周关联上报，保留逾期与已有进度","exception":true}],"state":"当前按有效上报条数计次，同场多人重复上报仍需核对"},{"id":"bed-extra","title":"给已达标周追加带教记录","entry":"床头带教 → 已达标任务 → 新增带教记录","actions":["选择有效活动日期","填写并提交"],"gate":"任务窗口仍开放？","results":[{"label":"是","text":"追加一条有效记录，周任务完成数仍为一项","exception":false},{"label":"否","text":"继续查看历史记录","exception":true}]},{"id":"bed-count-only","title":"按固定区间目标新建带教","entry":"床头带教 → 符合目标的日期 → 新建带教记录","actions":["确认本科室和实际日期","提交"],"gate":"当周无排班且日期落在有效次数目标内？","results":[{"label":"是","text":"活动计入匹配的固定次数目标","exception":false},{"label":"否","text":"进入当周任务或选择有效日期","exception":true}]},{"id":"bed-overdue","title":"核对床头带教逾期","entry":"床头带教 → 查看历史周","actions":["检查任务窗口与有效次数"],"gate":"已到截止且次数不足？","results":[{"label":"是","text":"显示逾期未达标并保留实际进度","exception":false},{"label":"否","text":"显示待完成或已达标","exception":true}]}]},{"name":"其他教学活动","actor":"科室人员或教务","items":[{"id":"other-report","title":"自主上报其他教学活动","entry":"其他教学活动 → 新建教学活动记录","actions":["选择启用的具体类型","填写教师、参与人员和实际日期"],"gate":"有匹配待办？","results":[{"label":"是","text":"选择是否关联","link":"report-match","exception":false},{"label":"否","text":"独立入档，符合条件时计入次数目标","exception":true}]},{"id":"other-cal","title":"按日期查看活动安排","entry":"其他教学活动 → 月历","actions":["切换月份、科室和具体类型","点击日期"],"gate":"读取对应任务与记录","results":[{"label":"结果","text":"查看当天安排、开始上报或回看记录","exception":false}]},{"id":"other-todo","title":"从其他教学活动待办上报","entry":"本月活动待办 → 去上报","actions":["带入科室和类型","填写实际活动信息"],"gate":"满足任务日期、类型和窗口规则？","results":[{"label":"是","text":"关联该待办，更新任务结果","exception":false},{"label":"否","text":"提示具体限制，保留表单","exception":true}]},{"id":"other-find","title":"按日期查询其他活动记录","entry":"其他教学活动 → 上报记录","actions":["按日期范围、科室和类型查询"],"gate":"读取有效记录","results":[{"label":"结果","text":"按日期浏览，选择记录可回看材料与纪要","link":"record-open","exception":false}]}]},{"name":"上报与现场材料","actor":"上报人","items":[{"id":"report-identity","title":"确认活动科室与人员","entry":"任一活动的上报表单","actions":["加载计划归属或人员科室","选实际带教教师"],"gate":"是不是无任务的教务代报？","results":[{"label":"是","text":"先选活动科室，再从该科室选教师","exception":false},{"label":"否","text":"科室随任务或本科账号，教师可选，提交人自动记录","exception":true}]},{"id":"report-fields","title":"填写活动信息","entry":"上报表单 → 主题与活动说明","actions":["固定日教学任务带入计划日，另填实际查房日","其他场景按任务或窗口填写活动日期","填写主题，其他活动补参与人员，材料按需选择"],"gate":"必填与长度校验通过？","results":[{"label":"是","text":"可加入材料并提交","exception":false},{"label":"否","text":"修改对应字段，其他活动需填参与人员","exception":true}]},{"id":"report-recording","title":"现场录音","entry":"上报表单 → 音频 → 开始录音","actions":["允许麦克风并开始录音","结束、试听并提交保存"],"gate":"录音可用？","results":[{"label":"正常结束","text":"作为本次音频材料提交，保存后可回听","exception":false},{"label":"录音不可用","text":"检查授权，或选择已有音频","exception":true},{"label":"未提交就退页","text":"当前录音草稿可能被清理。现场演示应先结束录音并完成保存","exception":true}],"state":"当前限制，未提交录音尚无误退恢复"},{"id":"report-material","title":"选择上传现场材料","entry":"上报表单 → 照片、视频、音频","actions":["选择文件","检查格式、大小与视频时长"],"gate":"满足文件限制？","results":[{"label":"是","text":"图片最多 10 MiB、音视频最多 50 MiB，视频最多 15 秒","exception":false},{"label":"否","text":"提示替换或重新选择","exception":true}]},{"id":"report-watermark","title":"为图片视频加入水印","entry":"在表单选定科室及带教教师后上传","actions":["服务端检查材料","使用活动科室、教师、提交人和处理时间"],"gate":"处理成功？","results":[{"label":"是","text":"保存带水印材料","exception":false},{"label":"否","text":"提示失败原因，可替换或重试","exception":true}]},{"id":"report-retry","title":"上传失败后重试","entry":"上传区 → 失败提示","actions":["保留本次材料","重新上传"],"gate":"是否仍有可续传分片？","results":[{"label":"是","text":"接着上传缺少的分片","exception":false},{"label":"否","text":"重新初始化上传后提交","exception":true}]},{"id":"report-match","title":"选择关联已有待办","entry":"非教学日或其他活动自主提交时命中待办","actions":["核对匹配项","在对话框选择操作"],"gate":"如何保存？","results":[{"label":"关联","text":"选中一项，更新对应任务或周目标","exception":false},{"label":"独立","text":"单独归档，按对应统计口径处理","exception":false},{"label":"返回","text":"回表单修改","exception":true}]},{"id":"report-save","title":"提交并保存活动记录","entry":"上报表单 → 提交","actions":["校验业务与材料","保存请求和关联结果"],"gate":"服务端确认成功？","results":[{"label":"成功","text":"记录保存，关联任务更新进度，符合条件的区间目标累计一次","exception":false,"link":"record-open"},{"label":"错误","text":"按提示修正并重试","exception":true},{"label":"结果未知","text":"用同一请求继续确认，可防网络重试产生重复记录","exception":true}],"state":"同场活动由多人独立新建时，当前可能分别计次"}]},{"name":"记录、纪要与归档","actor":"科室人员或教务","items":[{"id":"record-open","title":"查看单条记录","entry":"任务卡、活动列表或统计明细","actions":["点对应记录","检查访问范围"],"gate":"打开详情","results":[{"label":"结果","text":"查看活动科室、实际教师、提交人、活动日期、材料和纪要。新建固定教学任务另显示计划日，返回保留上下文","exception":false}]},{"id":"record-media","title":"预览与下载现场材料","entry":"记录详情 → 现场材料","actions":["点图片、音视频或附件下载"],"gate":"材料可获取？","results":[{"label":"是","text":"查看、播放或下载","exception":false},{"label":"否","text":"显示加载失败或访问限制","exception":true}]},{"id":"record-transcribe","title":"把录音转成文字","entry":"保存时自动检测录音，或详情 → 转写录音","actions":["记录及全部录音先保存","配置转写后按音频顺序后台处理","有摘要结果时一并保存草稿，人工已写内容优先保留"],"gate":"原文与摘要返回情况？","results":[{"label":"成功","text":"合并多段原文及可用摘要为可核对的草稿","exception":false},{"label":"部分失败","text":"保留已成功内容与原录音，可核对并重试","exception":true},{"label":"未配置","text":"回听已保存录音，手工填原文与纪要","exception":true}],"state":"接口已预留，听塔真实效果待联调"},{"id":"record-draft","title":"整理纪要草稿","entry":"记录详情 → 纪要","actions":["读取原文或手工输入","有听塔摘要时核对已回写草稿","也可点击整理草稿或直接填写"],"gate":"按当前服务配置整理","results":[{"label":"结果","text":"保留可编辑草稿，核对后确认。未配置模型时采用规则整理","exception":false,"link":"record-confirm"}]},{"id":"record-save-draft","title":"保存纪要草稿","entry":"记录详情 → 纪要编辑区","actions":["填写原文或正文","如在更正已确认纪要，填写更正原因","保存草稿"],"gate":"当前纪要版本仍是打开时的版本？","results":[{"label":"是","text":"保存后可继续编辑。更正已确认稿会保存原版本","exception":false},{"label":"否","text":"提示已有新版本，重新打开核对后保存","exception":true}]},{"id":"record-confirm","title":"确认纪要","entry":"记录详情 → 纪要编辑区","actions":["核对并修改正文","已确认稿发生变更时填写原因","确认纪要"],"gate":"正文满足确认条件？","results":[{"label":"是","text":"保留确认人、时间和版本。后续更正已确认稿可查原内容","exception":false},{"label":"否","text":"补正文或重新核对当前版本","exception":true}]},{"id":"record-edit","title":"更正已有记录","entry":"记录详情 → 更正记录","actions":["修改允许字段，或在原材料后追加附件","需要整体更换时勾选替换全部材料","填写更正原因"],"gate":"日期与任务归属仍匹配？","results":[{"label":"是","text":"更新当前内容并保存修改前版本，追加材料保留原附件","exception":false},{"label":"否","text":"显示日期、任务或材料限制，保留原记录","exception":true}],"state":"同科多人同时更正普通记录时，当前需核对是否覆盖他人修改"},{"id":"record-history","title":"查更正历史与旧材料","entry":"记录详情 → 更正历史或纪要版本历史","actions":["展开记录更正或已确认纪要的更正版本"],"gate":"核对修改前内容","results":[{"label":"结果","text":"查看操作者、时间、原因和原内容。旧附件可从记录更正历史回查","exception":false}]},{"id":"record-void","title":"撤销有效记录","entry":"教务 → 记录详情 → 撤销记录","actions":["填写原因","二次确认"],"gate":"确认撤销？","results":[{"label":"是","text":"保留审计，移出有效统计并复算任务","exception":false},{"label":"否","text":"回到记录详情","exception":true}]},{"id":"record-pdf","title":"下载单条记录 PDF","entry":"记录详情 → 下载 PDF","actions":["服务端读取记录、照片与纪要"],"gate":"生成 PDF","results":[{"label":"结果","text":"下载单条档案，纪要未确认时标明状态","exception":false}]},{"id":"record-zip","title":"打包完整记录档案","entry":"记录详情 → 下载完整归档 ZIP","actions":["服务端汇总材料、记录与离线页面"],"gate":"材料完整且在大小限制内？","results":[{"label":"是","text":"下载归档包","exception":false},{"label":"否","text":"提示缺失材料或 200 MiB 上限","exception":true}]},{"id":"record-print","title":"打印单条记录","entry":"记录详情 → 导出记录或打印","actions":["打开可打印页面","浏览器打印"],"gate":"选择输出方式","results":[{"label":"结果","text":"打印纸质记录或保存打印稿","exception":false}]}]},{"name":"数据统计","actor":"教务与获授权科室","items":[{"id":"stats-range","title":"按活动与日期查询统计","entry":"工作台、活动页或记录详情 → 数据统计","actions":["选择活动页签","选快捷周期或自定义日期"],"gate":"日期范围有效且不超过 366 天？","results":[{"label":"是","text":"统一刷新汇总、趋势和明细","exception":false},{"label":"否","text":"提示修改日期","exception":true}]},{"id":"stats-filter","title":"筛选科室、教师或类型","entry":"数据统计 → 更多筛选","actions":["选科室、实际带教教师或其他活动类型","应用筛选"],"gate":"按对象统计","results":[{"label":"科室","text":"查看科室任务和记录","exception":false},{"label":"教师","text":"查看该教师实际带教的有效记录","exception":false}]},{"id":"stats-sort","title":"按科室指标排序","entry":"数据统计 → 科室表","actions":["点击可排序表头"],"gate":"切换排序方向","results":[{"label":"结果","text":"按选定指标重排，完成率无分母显示「—」","exception":false}]},{"id":"stats-drill","title":"下钻到教师和记录","entry":"数据统计 → 科室统计表","actions":["点科室名","点击实际教师"],"gate":"携带初始日期与活动筛选","results":[{"label":"结果","text":"进入该教师记录范围，点记录回查","link":"record-open","exception":false}]},{"id":"stats-week","title":"核对每周次数和任务达标","entry":"数据统计 → 床头带教","actions":["选择完整周或月份及科室","自然周床头按周一归属，每周次数按窗口首日归属","分别看达标任务数与有效记录次数"],"gate":"分别汇总任务与记录","results":[{"label":"结果","text":"本期任务进度为已完成／应做，达到周次数要求才计一项完成，超额记录保留实际次数","exception":false}]},{"id":"stats-detail","title":"翻看有效记录明细","entry":"数据统计 → 有效记录明细","actions":["翻页、点加载更多或滚动触底"],"gate":"还有下一页？","results":[{"label":"有","text":"续载明细，保留已加载记录","exception":false},{"label":"无","text":"显示当前结果，点记录进入详情","exception":false}]},{"id":"stats-trend","title":"查看活动趋势","entry":"数据统计 → 趋势","actions":["选日期或展开趋势数据"],"gate":"计算趋势口径","results":[{"label":"计划活动","text":"展示任务与完成变化","exception":false},{"label":"记录口径","text":"按日或周汇总有效记录","exception":false}]},{"id":"stats-excel","title":"导出当前统计 Excel","entry":"数据统计 → 导出当前结果","actions":["服务器核对筛选、排序与数据范围"],"gate":"按同一口径生成工作簿","results":[{"label":"结果","text":"汇总和有效记录随当前筛选导出","exception":false}]},{"id":"stats-method","title":"核对统计口径","entry":"数据统计 → 统计口径","actions":["展开查看查询范围与统计时点","任务按计划日或适用周归属，记录按实际活动日期","固定区间目标在完整覆盖其日期范围时统计"],"gate":"区分任务、次数目标和记录","results":[{"label":"结果","text":"补报计完成，未来和期限内任务待完成，过期限仍未完成才逾期。已结算目标停用保留结果，专项更正会留原因与版本","exception":false}]}]},{"name":"任务安排","actor":"教务管理员","items":[{"id":"task-list","title":"筛选任务安排","entry":"管理设置 → 任务","actions":["选择活动","安排规则仅选按周期、按次数或单次派发"],"gate":"汇总各类配置行","results":[{"label":"结果","text":"查看状态、日期、科室和可用操作。每周、每两周、每月统一包含在按周期内","exception":false}]},{"id":"task-cycle","title":"创建周期排班","entry":"任务 → 新建任务 → 按周期","actions":["先选按周期，再选活动与负责科室","选择重复频率和执行星期","填写生效日及可选结束日"],"gate":"规则校验通过？","results":[{"label":"是","text":"生成科室待办，结束日包含当天。床头自然周以所选日作推荐日，周日结束结算","exception":false},{"label":"否","text":"提示日期、科室或规则冲突","exception":true}]},{"id":"task-preview","title":"预览周期排班","entry":"新建或编辑周期排班","actions":["调整科室、执行日、起止和重复频率"],"gate":"按规则试算未来 8 周","results":[{"label":"结果","text":"预览生成日期，再决定是否保存","link":"task-cycle","exception":false}]},{"id":"task-edit","title":"编辑周期规则","entry":"任务列表 → 周期规则 → 编辑","actions":["调整规则","预览并保存"],"gate":"按生效边界切换规则","results":[{"label":"结果","text":"更新后续待办，保留已形成的历史任务与记录","exception":false}]},{"id":"task-stop","title":"停用周期规则","entry":"任务列表 → 周期规则 → 停用","actions":["确认要停止该规则"],"gate":"是否确认？","results":[{"label":"是","text":"后续不再生成，历史可查","exception":false},{"label":"否","text":"保持当前安排","exception":true}]},{"id":"task-todos","title":"查看规则生成的待办","entry":"任务列表 → 周期或每周次数行 → 看待办","actions":["定位下一个可执行日期和科室"],"gate":"打开任务详情","results":[{"label":"结果","text":"核对科室看到的任务状态与操作","exception":false}]},{"id":"task-period-count","title":"创建固定区间次数目标","entry":"任务 → 新建任务 → 按次数 → 指定日期范围","actions":["填科室、活动、起止日期和目标次数"],"gate":"有效期和重叠校验通过？","results":[{"label":"是","text":"整段时间累计有效记录，目标进度可查","exception":false},{"label":"否","text":"调整日期或重复配置","exception":true}]},{"id":"task-count-progress","title":"查看固定次数目标进度","entry":"任务列表 → 次数目标 → 看进度","actions":["带入科室、活动及目标的完整日期范围"],"gate":"累计有效记录","results":[{"label":"结果","text":"在统计页核对目标、已完成次数和对应记录","exception":false}]},{"id":"task-count-edit","title":"编辑固定次数目标","entry":"任务列表 → 次数目标 → 编辑目标","actions":["未结束时可修改日期、科室和次数","已结束时保留原周期，需要改次数则填写专项更正原因","下一期要求使用新建下一期"],"gate":"目标是否已结束？","results":[{"label":"未结束","text":"校验范围及重叠后保存","exception":false},{"label":"已结束","text":"保留周期归属，次数专项更正留存前后目标、人员、时间与原因","exception":false}]},{"id":"task-count-stop","title":"停用固定次数目标","entry":"任务列表 → 次数目标 → 停用","actions":["核对目标","确认操作"],"gate":"目标是否已经结束？","results":[{"label":"未结束","text":"停用后退出目标统计，已上报记录继续保留","exception":false},{"label":"已结束","text":"停用后保留原考核分母，历史结果仍能核对","exception":false}]},{"id":"task-weekly","title":"创建每周次数目标","entry":"任务 → 新建任务 → 按次数 → 每周重复","actions":["先选按次数，再选每周重复","选择科室、活动、每周星期窗口与次数","填写规则生效与结束日"],"gate":"窗口和次数有效？","results":[{"label":"是","text":"每周独立累计。首尾窗口按规则起止日裁剪，目标次数维持配置值，窗口结束后关闭该周上报","exception":false},{"label":"否","text":"调整星期、日期或排班冲突","exception":true}]},{"id":"task-week-edit","title":"调整每周次数规则","entry":"任务列表 → 每周次数 → 编辑，或在旧床头排班改为每周次数","actions":["调整窗口、目标与起止日期","保存变更"],"gate":"校验规则并按新周生效","results":[{"label":"结果","text":"下一周使用新规则，保留本周和历史判断","exception":false}]},{"id":"task-once","title":"发布单次教学活动","entry":"任务 → 新建任务 → 单次派发","actions":["选科室和其他教学活动具体类型","填执行日期、主题及说明"],"gate":"校验通过？","results":[{"label":"是","text":"生成一条科室待办","exception":false},{"label":"否","text":"提示补齐或修正","exception":true}]},{"id":"task-once-edit","title":"编辑单次安排","entry":"任务列表 → 单次任务 → 编辑","actions":["检查任务状态","调整执行日期、主题或科室等内容"],"gate":"满足编辑条件？","results":[{"label":"是","text":"更新科室待办","exception":false},{"label":"否","text":"已完成等情况下去看记录","exception":true}]},{"id":"task-once-stop","title":"撤销单次安排","entry":"任务列表 → 单次任务 → 撤销","actions":["确认撤销"],"gate":"仍是可撤销待办？","results":[{"label":"是","text":"撤销任务并更新待办","exception":false},{"label":"否","text":"回看关联记录或状态","exception":true}]},{"id":"task-inline-type","title":"新建任务时直接加活动类型","entry":"新建任务 → 其他教学活动 → 具体类型 → 新增类型","actions":["填写新名称","保存并选中"],"gate":"名称已存在？","results":[{"label":"否","text":"立即选中新类型，继续原表单","exception":true},{"label":"是","text":"提示复用原类型","exception":false}]}]},{"name":"基础资料与应用配置","actor":"教务管理员","items":[{"id":"org-dept","title":"新增或编辑科室","entry":"管理设置 → 基础资料 → 科室","actions":["编辑科室名称和状态","保存"],"gate":"名称有效且唯一？","results":[{"label":"是","text":"进入账号、任务和筛选候选","exception":false},{"label":"否","text":"提示重复或非法资料","exception":true}]},{"id":"org-dept-stop","title":"停用科室","entry":"管理设置 → 基础资料 → 科室行 → 停用","actions":["二次确认","核对在用关联"],"gate":"有启用账号、规则等在用关联？","results":[{"label":"有","text":"提示先处理关联","exception":false},{"label":"无","text":"停用科室并保留历史","exception":false}]},{"id":"org-types","title":"新增或编辑其他活动类型","entry":"管理设置 → 基础资料 → 活动类型 → 新增或编辑","actions":["填写名称","保存"],"gate":"名称有效且唯一？","results":[{"label":"是","text":"可在新任务和新上报选择","exception":false},{"label":"否","text":"提示处理重复名称","exception":true}]},{"id":"org-types-stop","title":"停用其他活动类型","entry":"其他活动类型列表 → 停用","actions":["确认停用","核对启用规则及未处理单次待办等在用关联"],"gate":"可以停用？","results":[{"label":"是","text":"移出新建候选，历史可回查","exception":false},{"label":"否","text":"提示先处理在用任务","exception":true}]},{"id":"org-account","title":"新建科室或教务账号","entry":"管理设置 → 系统 → 账号 → 新增","actions":["填写用户名、姓名、科室、角色、状态及密码","科室人员选择应用权限","实际承担带教者勾选可被选为实际带教教师，新建默认未勾"],"gate":"提交校验","results":[{"label":"成功","text":"账号可在授权范围上报。已勾带教资格的科室人员进入教师候选","exception":false},{"label":"失败","text":"提示重复或无效字段","exception":true}]},{"id":"org-account-edit","title":"编辑账号和教师归属","entry":"系统 → 账号 → 编辑","actions":["修改姓名、科室、角色、应用范围或带教资格","保存账号，旧账号沿用已有带教资格直至调整"],"gate":"权限或所属发生变化？","results":[{"label":"权限或所属变化","text":"按适用条件使旧会话失效，教师候选随归属和资格更新","exception":false},{"label":"历史","text":"原记录保留当时姓名和科室","exception":false}]},{"id":"org-password","title":"重置登录密码","entry":"系统 → 账号 → 编辑","actions":["填新密码","保存"],"gate":"密码符合要求？","results":[{"label":"是","text":"旧会话失效，新密码登录","exception":false},{"label":"否","text":"提示更换密码","exception":true}]},{"id":"org-account-stop","title":"停用账号","entry":"系统 → 账号 → 停用","actions":["确认操作","校验管理员保留规则"],"gate":"是最后一名启用教务？","results":[{"label":"是","text":"拦截停用","exception":false},{"label":"否","text":"停用并撤销会话，历史留痕","exception":true}]},{"id":"org-app","title":"配置业务应用开放范围","entry":"系统 → 应用与接入 → 应用开关","actions":["调整名称、应用启停及科室角色许可"],"gate":"保存后校验业务访问","results":[{"label":"科室","text":"入口及直接访问按配置生效","exception":false},{"label":"教务","text":"保留全院管理权限","exception":false}]},{"id":"org-personal","title":"配置个人应用范围","entry":"系统 → 账号 → 科室人员 → 可使用的应用","actions":["勾选允许的业务","保存"],"gate":"同时满足应用开启及科室范围？","results":[{"label":"是","text":"科室人员可以使用已授权业务","exception":false},{"label":"否","text":"相关业务不开放","exception":true}]}]},{"name":"提醒与外部接入","actor":"教务管理员","items":[{"id":"notify-rule","title":"配置提醒规则","entry":"系统 → 提醒 → 新增规则","actions":["选活动、科室、北京时间与提醒日期","保存"],"gate":"配置有效？","results":[{"label":"是","text":"保存日期规则，也可选任务窗口最后一天","exception":false},{"label":"否","text":"提示重复或不合法","exception":true}]},{"id":"notify-edit","title":"编辑提醒规则","entry":"提醒规则列表 → 编辑","actions":["修改提醒时间、科室或日期条件","保存变更"],"gate":"校验规则","results":[{"label":"结果","text":"按新规则运行，取消失效的待发提醒","exception":false}]},{"id":"notify-stop","title":"启用或停用提醒","entry":"提醒规则列表 → 启用或停用","actions":["切换规则状态"],"gate":"服务端重新检查规则","results":[{"label":"启用","text":"之后参与自动和手工检查","exception":false},{"label":"停用","text":"取消关联待发提醒","exception":false}]},{"id":"notify-run","title":"手工检查并生成提醒","entry":"系统 → 提醒 → 检查并生成","actions":["扫描任务","检查完成情况、日期和接收人员"],"gate":"到提醒时间且任务未完成？","results":[{"label":"是","text":"生成或保留待发提醒","exception":false},{"label":"否","text":"跳过或取消过时提醒","exception":true}]},{"id":"notify-auto","title":"查看自动提醒运行情况","entry":"系统 → 提醒 → 自动检查","actions":["核对启停、间隔与最近结果"],"gate":"后台是否成功运行？","results":[{"label":"是","text":"查看检查结果和队列","exception":false},{"label":"否","text":"查看最近失败信息","exception":true}]},{"id":"integration-status","title":"检查外部服务配置","entry":"系统 → 应用与接入 → 外部服务接入","actions":["查看钉钉、转写及总结状态"],"gate":"真实服务可用？","results":[{"label":"是","text":"按联调场景验证","exception":false},{"label":"否","text":"页面显示未配置或可用替代路径","exception":true}]},{"id":"notify-robot","title":"发送群机器人测试通知","entry":"应用与接入 → 发送一条测试通知","actions":["已配置群机器人","点击测试"],"gate":"发送请求返回","results":[{"label":"结果","text":"查看发送成功或失败提示","exception":false}],"state":"需联调"},{"id":"notify-personal","title":"验证个人钉钉工作通知","entry":"医院企业应用与系统提醒队列","actions":["配置企业应用与员工映射","触发符合条件的任务","回查通知回执并在手机点任务链接"],"gate":"接收端实际收到？","results":[{"label":"收到","text":"打开原任务，成功上报后取消同任务后续待发提醒","exception":false},{"label":"未收到","text":"核对配置、映射和回执原因","exception":true}],"state":"通道已预留，企业实收与跳转待联调"},{"id":"integration-workbench","title":"验证钉钉工作台入口与身份","entry":"院方钉钉工作台 → 对应教学应用","actions":["部署并配置入口地址、身份映射","以科室账号打开"],"gate":"是否进入正确业务与科室？","results":[{"label":"是","text":"确认院方账号可进入对应工作台入口","exception":false},{"label":"否","text":"检查企业配置与登录态","exception":true}],"state":"入口与身份接口已预留，手机企业环境待验证"},{"id":"integration-ai","title":"验证听塔转写和总结入档","entry":"拟接入听塔 → 保存记录后的原文与纪要","actions":["配置转写及总结接口","用示例录音核对原文与模板摘要","人工确认后归档"],"gate":"处理结果可核对？","results":[{"label":"是","text":"人工核对后确认纪要并归档","exception":false},{"label":"否","text":"保留原录音及记录，可手工补录","exception":true}],"state":"接口已预留，当前可先讲解手工纪要链路"},{"id":"integration-checkin","title":"验证院方教学活动签到","entry":"院方钉钉签到场景","actions":["发活动签到","学员当场签到","导出结果"],"gate":"校验到场和名单","results":[{"label":"结果","text":"按院方签到方案核对，单独确认与上报记录的关联范围","exception":false}],"state":"独立讨论项，当前核心演示以任务上报为主"}]},{"name":"备份与审计","actor":"教务管理员","items":[{"id":"safe-backup","title":"创建或刷新备份","entry":"系统 → 数据安全 → 创建备份","actions":["生成账号、业务及材料快照","刷新列表"],"gate":"结果是否生成？","results":[{"label":"是","text":"显示时间和大小，可选择下载","exception":false},{"label":"否","text":"保留原数据，显示失败原因","exception":true}]},{"id":"safe-download","title":"下载备份文件","entry":"数据安全 → 备份列表","actions":["选择某个备份并下载"],"gate":"服务端核验管理员身份","results":[{"label":"结果","text":"保留可导入的 .json.gz 文件","exception":false}]},{"id":"safe-import","title":"把备份文件导入列表","entry":"数据安全 → 导入备份文件","actions":["选择系统备份","上传并校验格式与关联"],"gate":"校验通过？","results":[{"label":"是","text":"备份加入可恢复列表","exception":false},{"label":"否","text":"拒绝导入并显示原因","exception":true}]},{"id":"safe-restore","title":"恢复指定备份","entry":"数据安全 → 恢复这份备份","actions":["核对备份","输入确认词并确认"],"gate":"能通过恢复前校验？","results":[{"label":"是","text":"先保存安全快照，再恢复并要求重新登录","exception":false},{"label":"否或取消","text":"保留当前数据库","exception":true}]},{"id":"safe-audit","title":"查看操作日志","entry":"数据安全 → 操作日志","actions":["查看最近操作记录","核对对象、原因、操作人与时间"],"gate":"事件是否关联记录？","results":[{"label":"是","text":"可进入对应记录详查","exception":false},{"label":"否","text":"留在日志核对操作","exception":true}],"state":"当前展示最近100条操作，历史筛选与下载审计属于后续完善"}]}];
+const $ = id => document.getElementById(id);
+const cases = groups.flatMap(group => group.items.map(item => ({ ...item, group:group.name, actor:group.actor })));
+const byId = new Map(cases.map(item => [item.id,item]));
+const groupByRoute = new Map(groups.map((group,index)=>['group-'+(index+1),group]));
+const groupLink = index => 'group-'+index;
+const stages = {
+  'phase-entry': {title:'登录与工作台',copy:'进入系统，查看待处理与即将开始，或打开指定任务及记录',groups:[1]},
+  'phase-arrange': {title:'任务安排与待办',copy:'教务选择按周期、按次数或单次派发。次数下分区间累计和每周累计',groups:[9]},
+  'phase-direct': {title:'自主上报',copy:'登记额外查房、病例讨论等实际发生的活动',links:['extra-report','other-report']},
+  'phase-report': {title:'执行与上报',copy:'按场景提交活动日期、带教教师和材料，固定教学另记计划日',groups:[2,3,4,5,6]},
+  'phase-record': {title:'记录、纪要与归档',copy:'回看材料、确认纪要、更正记录或导出档案',groups:[7]},
+  'phase-stats': {title:'统计与复核',copy:'查看任务完成情况，按科室、教师和单条记录复核',groups:[8]},
+  'phase-support': {title:'系统支撑',copy:'维护科室与账号，配置提醒与接入，保留备份与审计',groups:[10,11,12]}
+};
+const groupsWithStage = Object.entries(stages).flatMap(([id,stage])=>(stage.groups || [])
+  .map(index=>[groups[index-1].name,id]));
+const stageOf = new Map(groupsWithStage);
+const area = $('area');
+const search = $('search');
+const toggle = document.querySelector('.catalog-toggle');
+let current;
+for (const group of groups) area.add(new Option(group.name,group.name));
+
+function create(tag, klass, text) {
+  const element = document.createElement(tag);
+  if (klass) element.className = klass;
+  if (text) element.textContent = text;
+  return element;
+}
+function arrow() {
+  const line = create('span','arrow');
+  line.setAttribute('aria-hidden','true');
+  return line;
+}
+function card(kind, tag, content) {
+  const card = create('div','node '+kind);
+  card.append(create('small','',tag),create('strong','',content));
+  return card;
+}
+function graphLink(title, href, hint = '', style = '') {
+  const link = create('a','graph-link '+style);
+  link.href = '#'+href;
+  const flag = create('span','go','↗');
+  flag.setAttribute('aria-hidden','true');
+  link.append(create('strong','',title),flag);
+  if (hint) link.append(create('small','',hint));
+  return link;
+}
+function stageLink(id, hint, style) {
+  return graphLink(stages[id].title,id,hint,style);
+}
+function breadcrumb(entries) {
+  const nav = $('crumbs');
+  nav.replaceChildren();
+  for (const [title,href] of entries) {
+    if (nav.children.length) nav.append(create('span','crumb','›'));
+    const item = create(href ? 'a' : 'span','',title);
+    if (href) item.href = '#'+href;
+    nav.append(item);
+  }
+}
+function showOverview(path) {
+  const overview = create('div','overview-map');
+  const spine = create('div','spine');
+  const fork = create('div','fork');
+  const scheduled = create('div','fork-branch');
+  scheduled.append(stageLink('phase-arrange','有安排 · 教务配置，科室打开待办','setup'));
+  const direct = create('div','fork-branch');
+  direct.append(stageLink('phase-direct','无指定任务 · 登记实际发生的活动'));
+  fork.append(scheduled,direct);
+  const gate = card('judgment gate','判断','有可关联的任务安排？');
+  spine.append(stageLink('phase-entry','登录后进入教学工作台'),arrow(),gate,arrow(),fork,arrow(),
+    stageLink('phase-report','四类活动 → 共用上报表单','primary'),arrow(),
+    stageLink('phase-record','活动记录、现场材料、纪要和归档'),arrow(),
+    stageLink('phase-stats','活动 → 科室 → 教师 → 记录'));
+  const support = create('aside','support-block');
+  support.append(stageLink('phase-support','科室与账号 · 提醒与接入 · 数据安全','setup'),
+    create('p','graph-note','为任务安排、科室上报和统计复核提供支撑。'));
+  overview.append(spine,support);
+  path.replaceChildren(overview);
+}
+function subgroupLinks(group) {
+  return group.items.map(item=>graphLink(item.title,item.id,item.state || ''));
+}
+function drawTree(path,title,copy,links) {
+  const tree = create('div','tree'+(links.length <= 4 ? ' single-tree' : ''));
+  const middle = links.length <= 4 ? links.length : Math.ceil(links.length/2);
+  for (const column of [links.slice(0,middle),links.slice(middle)].filter(items=>items.length)) {
+    const container = create('div','tree-column');
+    for (const link of column) {
+      const row = create('div','tree-row');
+      row.append(link);
+      container.append(row);
+    }
+    tree.append(container);
+  }
+  path.replaceChildren(card('map-root',copy,title),arrow(),tree);
+}
+function catalog() {
+  const word = search.value.trim().toLowerCase();
+  const chosen = area.value;
+  const list = $('items');
+  const priorScroll = list.scrollTop;
+  list.replaceChildren();
+  let shown = 0;
+  for (const group of groups) {
+    if (chosen && chosen !== group.name) continue;
+    const matches = group.items.filter(item => !word || JSON.stringify(item).toLowerCase().includes(word)
+      || group.name.toLowerCase().includes(word));
+    if (!matches.length) continue;
+    list.append(create('div','group',group.name));
+    for (const item of matches) {
+      const link = create('a','item',item.title);
+      link.href = '#'+item.id;
+      if (item.id === current?.id) link.setAttribute('aria-current','page');
+      list.append(link);
+    }
+    shown += matches.length;
+  }
+  $('count').textContent = shown+' / '+cases.length+' 条';
+  if (!shown) list.append(create('p','empty','没有匹配的功能。'));
+  list.scrollTop = priorScroll;
+}
+function showLeaf(path) {
+  path.replaceChildren(card('start','入口',current.entry));
+  for (const action of current.actions) path.append(arrow(),card('step','操作',action));
+  path.append(arrow(),card('judgment',current.gate.endsWith('？') ? '判断' : '系统处理',current.gate));
+  path.append(arrow());
+  const branches = create('div','branch-grid'+(current.results.length === 1 ? ' single' : ''));
+  branches.style.setProperty('--outcomes',current.results.length);
+  for (const entry of current.results) {
+    const branch = create('div','outcome');
+    const result = card('result'+(entry.exception ? ' alt' : ''),entry.label,entry.text);
+    if (entry.link) {
+      const link = create('a','related',byId.get(entry.link).title+' ↗');
+      link.href = '#'+entry.link;
+      result.append(link);
+    }
+    branch.append(result);
+    branches.append(branch);
+  }
+  path.append(branches);
+  const index = cases.indexOf(current);
+  for (const [element,next] of [[$('prev'),cases[index-1]],[$('next'),cases[index+1]]]) {
+    element.hidden = !next;
+    if (next) {
+      element.href = '#'+next.id;
+      element.title = next.title;
+    }
+  }
+}
+function display() {
+  const route = location.hash.slice(1);
+  const stage = Object.hasOwn(stages,route) ? stages[route] : undefined;
+  const group = groupByRoute.get(route);
+  current = byId.get(route);
+  const path = $('path');
+  path.classList.toggle('is-overview',!stage && !group && !current);
+  document.querySelector('.bottom').hidden = !current;
+  const home = ['总流程','overview'];
+  let title;
+  if (current) {
+    const parentId = stageOf.get(current.group);
+    const parent = stages[parentId];
+    const groupIndex = groups.findIndex(item=>item.name===current.group)+1;
+    breadcrumb([home,[parent.title,parentId],...(parent.groups.length>1 ? [[current.group,groupLink(groupIndex)]] : []),[current.actor]]);
+    if (current.state) $('crumbs').append(create('span','status',current.state));
+    title = current.title;
+    showLeaf(path);
+  } else if (group) {
+    const parentId = stageOf.get(group.name);
+    breadcrumb([home,[stages[parentId].title,parentId],[group.name]]);
+    title = group.name;
+    drawTree(path,title,group.actor,subgroupLinks(group));
+  } else if (stage) {
+    breadcrumb([home,[stage.title]]);
+    title = stage.title;
+    const links = stage.links ? stage.links.map(id=>graphLink(byId.get(id).title,id))
+      : stage.groups.length === 1 ? subgroupLinks(groups[stage.groups[0]-1])
+      : stage.groups.map(index=>{
+        const item = groups[index-1];
+        return graphLink(item.name,groupLink(index),item.items.length+' 条功能链路');
+      });
+    drawTree(path,title,stage.copy,links);
+  } else {
+    breadcrumb([['点击主流程节点，展开对应的功能分支']]);
+    title = '教学查房上报总流程';
+    showOverview(path);
+  }
+  $('title').textContent = title;
+  document.title = title+' · 医院教学查房上报系统';
+  if ($('catalog').classList.contains('open')) catalog();
+}
+function setCatalog(open) {
+  $('catalog').classList.toggle('open',open);
+  document.querySelector('.shell').classList.toggle('show-catalog',open);
+  toggle.setAttribute('aria-expanded',String(open));
+  if (open) {
+    catalog();
+    search.focus({preventScroll:true});
+  }
+}
+toggle.addEventListener('click',()=>setCatalog(!$('catalog').classList.contains('open')));
+$('items').addEventListener('click',event=>{
+  if (event.target.closest('a')) setCatalog(false);
+});
+search.addEventListener('input',catalog);
+area.addEventListener('change',catalog);
+window.addEventListener('hashchange',()=>{
+  setCatalog(false);
+  display();
+  window.scrollTo(0,0);
+});
+display();
+</script>
+</body>
+</html>
