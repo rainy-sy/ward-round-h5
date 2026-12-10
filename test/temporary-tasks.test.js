@@ -109,7 +109,8 @@ test('临时任务按科室派发、代报去重并计入活动目标', async t 
   assert.equal(completed.records.filter(item => item.taskId === task.id).length, 1);
   assert.equal(localStatus.status(task, completed), 'done');
   assert.equal(activityPlanProgress(completed.activityPlans, completed.records).completed, 1);
-  const direct = await value(reporter.send('POST', '/api/records', { ...report, taskId: undefined, requestId: 'independent-activity' }));
+  const direct = await value(reporter.send('POST', '/api/records', { ...report, taskId: undefined,
+    topic: '同日第二场病例讨论', requestId: 'independent-activity' }));
   assert.equal(direct.taskId, null);
   const withDirect = await value(admin.send('GET', scope));
   assert.equal(activityPlanProgress(withDirect.activityPlans, withDirect.records).completed, 2);
@@ -125,7 +126,8 @@ test('临时任务按科室派发、代报去重并计入活动目标', async t 
   const late = await value(admin.send('POST', '/api/temporary-tasks', { ...taskFields, title: '补报场景' }));
   now = '2026-11-24T00:01:00+08:00';
   assert.equal(localStatus.status(late, withDirect), 'overdue');
-  const lateRecord = await value(reporter.send('POST', '/api/records', { ...report, taskId: late.id, requestId: 'late-submit' }));
+  const lateRecord = await value(reporter.send('POST', '/api/records', { ...report, taskId: late.id,
+    topic: '临时派发的补报讨论', requestId: 'late-submit' }));
   assert.equal(lateRecord.completion, 'late');
   const details = await value(reporter.send('GET', '/api/state?scoped=1&from=2026-11-24&to=2026-11-24&recordId=' + lateRecord.id));
   assert.equal(details.tasks.find(item => item.id === late.id)?.source, 'temporary');

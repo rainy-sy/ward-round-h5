@@ -159,11 +159,13 @@ async function run() {
       '--disable-component-update', '--disable-sync', '--metrics-recording-only', '--window-size=390,844', 'about:blank'
     ], { windowsHide: true, stdio: 'ignore' });
     const activePort = path.join(profile, 'DevToolsActivePort');
+    // Chrome 158+ 的启动进程 fork 后立即退出（exit 0），但真正的浏览器子进程
+    // 仍在运行并继续写 DevToolsActivePort，所以不能把父进程退出当作启动失败。
     const address = await until(() => {
-      if (browser.exitCode !== null) throw new Error('Isolated browser exited with code ' + browser.exitCode);
       if (!fs.existsSync(activePort)) return false;
       const lines = fs.readFileSync(activePort, 'utf8').trim().split(/\r?\n/);
-      return 'ws://127.0.0.1:' + lines[0] + lines[1];
+      if (!lines[0] || !/^\d+$/.test(lines[0])) return false;
+      return 'ws://127.0.0.1:' + lines[0] + (lines[1] || '/devtools/browser');
     }, 'Isolated browser did not expose DevTools', 20000);
     connection = await connect(address);
     const target = await connection.send('Target.createTarget', { url: 'about:blank' });
@@ -180,8 +182,16 @@ async function run() {
     assert.equal(await evaluate('new Set(Array.from(document.querySelectorAll(".module-grid > button"), item => item.offsetTop)).size'), 1);
     await screenshot(currentScreenshot);
     await route('settings');
-    await until(() => evaluate('document.querySelectorAll(".settings-tabs button").length === 5 && !!document.querySelector("[data-admin-section=departments]:not([hidden])")'), 'Settings tabs or department panel missing');
-    checks.push('Five settings tabs with departments open by default');
+    await until(() => evaluate('document.querySelectorAll(".settings-tabs button").length === 3 && !!document.querySelector("[data-settings-section=schedule]")'),
+      'Three settings tabs or default task view missing');
+    checks.push('Three settings tabs with tasks open by default');
+    await click('document.querySelector("[data-action=settings-tab][data-value=basics]")');
+    await until(() => evaluate('!!document.querySelector("[data-settings-panel=departments]") && !!document.querySelector("[data-admin-section=departments]:not([hidden])")'),
+      'Basics departments panel missing');
+    await click('document.querySelector("[data-action=settings-panel][data-value=activity]")');
+    await until(() => evaluate('!!document.querySelector("[data-settings-panel=activity]") && !!document.querySelector("[data-admin-section=activityTypes]:not([hidden])")'
+      + ' && !document.querySelector("[data-admin-section=departments]:not([hidden])")'), 'Basics activity types panel missing');
+    checks.push('Basics groups departments and activity types as sub-panels');
     await mobile('Admin settings');
     await click('document.querySelector("[data-action=settings-tab][data-value=system]")');
     await until(() => evaluate('!!document.querySelector("[data-settings-panel=accounts] form[data-form=user]")'), 'System accounts panel did not open');
@@ -246,12 +256,18 @@ async function run() {
       username: 'qa.teacher', name: '验收测试教师', deptId: department.id,
       role: 'staff', active: 'true', password: teacherPassword
     });
+    // 新版账号需显式勾选「可被选为实际带教教师」，才会派生到教师名录。
+    await evaluate('(() => { const box = document.querySelector(\'form[data-form="user"] [name=canTeach]\');'
+      + ' if (!box) throw new Error("canTeach checkbox missing"); box.checked = true;'
+      + ' box.dispatchEvent(new Event("change",{bubbles:true})); })()');
     await submit('form[data-form="user"]');
     await until(() => evaluate('fetch("/api/state").then(r=>r.json()).then(s=>s.teachers.some(t=>t.name==="验收测试教师"))'),
       'Teacher was not derived from account');
-    await route('settings?section=teachers');
-    await until(() => evaluate('document.querySelector("[data-admin-section=teachers]:not([hidden])")?.textContent.includes("验收测试教师")'),
-      'Derived teacher not rendered in catalog');
+    // 新版已取消独立教师名录页，教师由账号派生并在账号列表的「可带教」标记中体现。
+    await route('settings?section=system&panel=accounts');
+    await until(() => evaluate('Array.from(document.querySelectorAll(".account-list .rule-main"))'
+      + '.some(node=>node.textContent.includes("验收测试教师") && node.textContent.includes("可带教"))'),
+      'Derived teacher not reflected in account list');
     checks.push('Saved 验收测试教师 (derived from account)');
     await saveCatalog('activity', 'activityTypes', { name: '验收测试活动' }, '验收测试活动');
     state = await evaluate('fetch("/api/state").then(response=>response.json())');
@@ -259,13 +275,34 @@ async function run() {
     const today = RoundStore.today(clock());
     const from = today.slice(0, 7) + '-01';
     const to = new Date(Date.UTC(Number(today.slice(0, 4)), Number(today.slice(5, 7)), 0)).toISOString().slice(0, 10);
-    await saveCatalog('goals', 'activityPlans', { deptId: department.id, activityTypeId: activityType.id, from, to, target: 3 }, '目标 3 次');
-    await evaluate('document.querySelectorAll(".admin-section").forEach(section=>section.open=true)');
+    // 次数目标改为在「任务」页统一编辑器创建（旧版 saveCatalog('goals','activityPlans') 路径已移除）。
+    await click('document.querySelector("[data-action=settings-tab][data-value=schedule]")');
+    await until(() => evaluate('!!document.querySelector("[data-action=create-task]")'), 'Task composer entry missing for goal setup');
+    await click('document.querySelector("[data-action=create-task]")');
+    await until(() => evaluate('!!document.querySelector("form[data-form=teaching-task]")'), 'Task composer did not open for goal setup');
+    await (async () => {
+      const form = 'form[data-form=teaching-task]';
+      await fill(form, { mode: 'goal', type: 'other', deptId: department.id, from, to, target: 3 });
+      await evaluate('(() => { const form = document.querySelector(' + JSON.stringify(form) + ');'
+        + ' const select = form.elements.namedItem("activityTypeId"); select.value = ' + JSON.stringify(activityType.id) + ';'
+        + ' select.dispatchEvent(new Event("change",{bubbles:true})); })()');
+      await submit(form);
+    })();
+    await until(() => evaluate('fetch("/api/state").then(r=>r.json()).then(s=>'
+      + 's.activityPlans.some(p=>p.deptId===' + JSON.stringify(department.id) + '&&p.target===3))'),
+      'Goal with target 3 did not save via unified composer');
+    await route('settings?section=basics&panel=departments');
+    await until(() => evaluate('!!document.querySelector("[data-admin-section=departments]:not([hidden])")'), 'Basics departments panel missing');
+    await evaluate('document.querySelectorAll(".admin-section:not([hidden])").forEach(section=>section.open=true)');
     await mobile('Expanded admin settings');
     currentScreenshot = 'admin-settings';
     await screenshot(currentScreenshot);
     await evaluate('document.querySelector(".admin-extension").scrollIntoView({block:"start"})');
     await screenshot('admin-catalog');
+    await route('settings?section=departments');
+    await until(() => evaluate('!!document.querySelector("[data-settings-panel=departments]") && !!document.querySelector("[data-admin-section=departments]:not([hidden])")'),
+      'Legacy department link did not resolve into basics');
+    checks.push('Legacy department/activity links still resolve into basics');
     await click('document.querySelector("[data-action=settings-tab][data-value=schedule]")');
     const createTask = '[data-action=create-task]';
     const taskForm = 'form[data-form=teaching-task]';
@@ -365,7 +402,7 @@ async function run() {
     await until(() => evaluate('!!document.querySelector("[data-trend] svg")'), 'Scheduled task trend should render when there are tasks without reports');
     assert.match(await evaluate('document.querySelector("[data-trend]").textContent'), /教学查房任务趋势/);
     assert.match(await evaluate('document.querySelector("[data-trend] thead").textContent'), /计划任务.*已完成/);
-    assert.deepEqual(await evaluate('Array.from(document.querySelectorAll(".stats-overview h2"), heading=>heading.textContent)'), ['总体完成率']);
+    assert.deepEqual(await evaluate('Array.from(document.querySelectorAll(".stats-overview h2"), heading=>heading.textContent)'), ['本期任务进度']);
     assert.equal(await evaluate('document.querySelector(".stats-overview .stats-lead > :first-child").tagName'), 'STRONG');
     assert.deepEqual(await evaluate('Array.from(document.querySelectorAll(".stats-overview .flow-metric span"), label=>label.textContent)'),
       ['总共应查', '已完成', '待完成', '逾期未完成']);
@@ -386,7 +423,7 @@ async function run() {
     await route('teaching');
     await until(() => evaluate('!!document.querySelector(".calendar-grid [data-action=date]")'), 'Teaching calendar missing');
     await click('document.querySelector("[data-action=stats]")');
-    await until(() => evaluate('document.querySelector(".stats-overview h2")?.textContent === "总体完成率"'), 'Teacher statistics did not load from the calendar');
+    await until(() => evaluate('document.querySelector(".stats-overview h2")?.textContent === "本期任务进度"'), 'Teacher statistics did not load from the calendar');
     assert.equal(await evaluate('document.querySelector(".stats-overview .stats-lead > :first-child").tagName'), 'STRONG');
     assert.deepEqual(await evaluate(scheduledPalette), prototypeColors);
     assert.deepEqual(await evaluate('Array.from(document.querySelectorAll(".stats-departments tbody [data-dept]"), button=>button.dataset.dept)'), ['medicine']);
@@ -694,17 +731,18 @@ async function run() {
     const bedsidePeriod = select('[data-bedside-period]');
     const bedsidePending = select('[data-bedside-pending]');
     const bedsideOverdue = select('.kpi-grid .kpi.red strong');
-    assert.equal(await evaluate(bedsideTotal + '.textContent'), '2', 'November contains two scheduled bedside weeks');
-    assert.equal(await evaluate(select('.kpi-grid .kpi.blue span') + '.textContent'), '总共应查');
+    // 11-30 起跨月周任务按周归属计入所在月：默认床旁规则从 11-16 起每周生成，11 月含 16/23/30 三周。
+    assert.equal(await evaluate(bedsideTotal + '.textContent'), '3', 'November contains three scheduled bedside weeks');
+    assert.equal(await evaluate(select('.kpi-grid .kpi.blue span') + '.textContent'), '总共应做');
     assert.equal(await evaluate(bedsideOverdue + '.textContent'), '0');
-    assert.equal(await evaluate('document.querySelectorAll("[data-bedside-tasks] .task-list-row").length'), 2);
-    assert.match(await evaluate(bedsidePending + '.textContent'), /待上报 1 项.*等待开始 1 项/);
+    assert.equal(await evaluate('document.querySelectorAll("[data-bedside-tasks] .task-list-row").length'), 3);
+    assert.match(await evaluate(bedsidePending + '.textContent'), /待上报 1 项.*等待开始 2 项/);
     assert.equal(await evaluate('!!' + select('.calendar-grid [data-value="' + today + '"] .status-dot.due')), true);
     await click(select('[aria-label="上一月"]'));
     await until(() => evaluate(bedsidePeriod + '?.textContent.includes("10月1日") && ' + bedsideTotal + '?.textContent === "0"'),
       'Bedside monthly summary did not follow the calendar date range');
     await click(select('[aria-label="下一月"]'));
-    await until(() => evaluate(bedsidePeriod + '?.textContent.includes("11月1日") && ' + bedsideTotal + '?.textContent === "2"'),
+    await until(() => evaluate(bedsidePeriod + '?.textContent.includes("11月1日") && ' + bedsideTotal + '?.textContent === "3"'),
       'Bedside monthly tasks did not return with the selected month');
     await route('bedside?date=' + today);
     await until(() => evaluate(dateButton(today) + '?.getAttribute("aria-pressed") === "true"'), 'Bedside current date did not restore');
@@ -794,9 +832,9 @@ async function run() {
     await until(() => evaluate('document.querySelector(".task-list-row")?.textContent.includes("逾期未完成")'), 'Overdue bedside fixture missing');
     assert.equal(await evaluate('!!' + select('[data-form=late]')), false);
     await route('statistics?type=bedside&deptId=surgery&from=2026-11-02&to=2026-11-08');
-    await until(() => evaluate('document.querySelector(".stats-task-overview h2")?.textContent === "总体完成率"'), 'Bedside completion rate did not load');
+    await until(() => evaluate('document.querySelector(".stats-task-overview h2")?.textContent === "本期任务进度"'), 'Bedside task progress did not load');
     assert.deepEqual(await evaluate('Array.from(document.querySelectorAll(".stats-overview .flow-metric strong"), value=>value.textContent)'), ['1', '0', '0', '1']);
-    assert.equal(await evaluate('document.querySelector(".stats-overview .stats-lead strong").textContent'), '0%');
+    assert.equal(await evaluate('document.querySelector(".stats-overview .stats-lead strong").textContent'), '0 / 1');
     assert.equal(await evaluate('document.querySelectorAll(".stats-departments thead [data-sort$=Rate]").length'), 1);
     await mobile('Bedside task statistics');
     await route('teaching?date=' + today + '&deptId=pediatrics');
@@ -822,7 +860,7 @@ async function run() {
     await route('statistics?type=teaching&deptId=pediatrics&from=' + previousDay + '&to=' + previousDay);
     await until(() => evaluate('document.querySelector(".stats-overview .stats-completion-breakdown")?.textContent === "正常 0 · 补报 1"'),
       'A late report should count as a completed task and show the completion breakdown');
-    assert.equal(await evaluate('document.querySelector(".stats-overview .stats-lead strong").textContent'), '100%');
+    assert.equal(await evaluate('document.querySelector(".stats-overview .stats-lead strong").textContent'), '1 / 1');
     assert.equal(await evaluate('document.querySelector(".stats-departments tbody .stats-completion-breakdown").textContent'), '正常 0 · 补报 1');
     await mobile('Late submission statistics');
     checks.push('Late submission counts in teaching completion and is visible in the overview and department ranking');
@@ -844,7 +882,7 @@ async function run() {
     await until(() => evaluate(select(arrangementRow(savedGoal.id)) + '?.textContent.includes("按次数")'), 'Count goal did not appear in task arrangements');
     assert.ok(await evaluate('!!' + select(arrangementRow(recurringRule.id))), 'The goal should coexist with the weekly arrangement for the same activity');
     await click(select(arrangementRow(savedGoal.id) + ' [data-action=arrangement-goal]'));
-    await until(() => evaluate(select('[data-admin-section=activityPlans] form:not([hidden]) [name=target]') + '?.value === "2"'), 'Goal editing did not reopen the exact saved goal');
+    await until(() => evaluate(select(taskForm + ' [name=target]') + '?.value === "2"'), 'Goal editing did not reopen the exact saved goal');
     await route('settings?section=schedule');
     await openTaskComposer();
     await fill(taskForm, { mode: 'once' });
@@ -857,6 +895,8 @@ async function run() {
     assert.equal(temporaryTask.source, 'temporary');
     assert.ok(await evaluate('!!' + select(arrangementRow(savedRule.id))));
     const repeatFilter = select('[data-arrangement-filter=arrangementRepeat]');
+    assert.deepEqual(await evaluate('Array.from(' + repeatFilter + '.options, option => option.text)'),
+      ['全部规则', '按周期', '按次数', '单次派发']);
     await evaluate('(() => { const filter = ' + repeatFilter + '; filter.value = "once"; filter.dispatchEvent(new Event("change",{bubbles:true})); })()');
     const singleRow = select(arrangementRow(temporaryTask.id));
     await until(() => evaluate('!!' + singleRow + ' && !' + select(arrangementRow(savedRule.id))), 'Single-occurrence filter did not isolate the new task');
@@ -1010,6 +1050,46 @@ async function run() {
     assert.equal(await evaluate(select('.stats-lead strong') + '.textContent'), '2 / 3');
     await mobile('Non-teaching cycle and counts');
     checks.push('Non-teaching supports direct reporting, weekly tasks and count goals in the same department');
+
+    const duplicateDialog = '.report-duplicate-dialog[open]';
+    const originalDirect = await evaluate('fetch("/api/records?type=non-teaching").then(r=>r.json()).then(result=>result.records.find(row=>row.topic==="直接查房验收"))');
+    await route(nonTeachingDay);
+    await click(directReport);
+    await until(() => evaluate('!!' + select('#ward-report-form')), 'Duplicate report form missing');
+    await fill('#ward-report-form', { deptId: department.id, teacherId: nonTeachingTeacher,
+      topic: '直接查房验收', notes: '补充现场说明' });
+    await submit('#ward-report-form');
+    await until(() => evaluate('!!document.querySelector(".report-task-dialog[open]")'), 'Duplicate choice missing');
+    if (await evaluate('!!document.querySelector(".report-task-dialog[open]:not(.report-duplicate-dialog)")')) {
+      await click(select('.report-task-dialog[open]:not(.report-duplicate-dialog) [value=standalone]'));
+    }
+    await until(() => evaluate('!!' + select(duplicateDialog)), 'Same-event warning missing');
+    await mobile('Duplicate report choice');
+    await click(select(duplicateDialog + ' [value=merge]'));
+    await until(() => evaluate('!!' + select('#memo-form')), 'Merged record detail missing');
+    const mergedDirect = await evaluate('fetch("/api/records?type=non-teaching").then(r=>r.json()).then(result=>result.records.filter(row=>row.topic==="直接查房验收"))');
+    assert.equal(mergedDirect.length, 1);
+    assert.equal(mergedDirect[0].id, originalDirect.id);
+    assert.equal(mergedDirect[0].notes, '补充现场说明');
+    checks.push('Same-event submission merges into original record without increasing the activity count');
+
+    await route(nonTeachingDay);
+    await click(directReport);
+    await until(() => evaluate('!!' + select('#ward-report-form')), 'Separate report form missing');
+    await fill('#ward-report-form', { deptId: department.id, teacherId: nonTeachingTeacher, topic: '直接查房验收' });
+    await submit('#ward-report-form');
+    await until(() => evaluate('!!document.querySelector(".report-task-dialog[open]")'), 'Separate activity prompt missing');
+    if (await evaluate('!!document.querySelector(".report-task-dialog[open]:not(.report-duplicate-dialog)")')) {
+      await click(select('.report-task-dialog[open]:not(.report-duplicate-dialog) [value=standalone]'));
+    }
+    await until(() => evaluate('!!' + select(duplicateDialog)), 'Separate activity prompt missing');
+    await fill('.report-duplicate-dialog form', { reason: '同日另一场，参与人员不同' });
+    await click(select(duplicateDialog + ' [value=distinct]'));
+    await until(() => evaluate('!!' + select('#memo-form')), 'Separate activity did not save');
+    const separateDirect = await evaluate('fetch("/api/records?type=non-teaching").then(r=>r.json()).then(result=>result.records.filter(row=>row.topic==="直接查房验收"))');
+    assert.equal(separateDirect.length, 2);
+    assert.ok(separateDirect.some(row => row.distinctReason === '同日另一场，参与人员不同'));
+    checks.push('A separately confirmed activity saves its reason and counts as a second record');
 
     for (const event of connection.events) {
       if (event.method === 'Runtime.exceptionThrown') consoleErrors.push(event.params.exceptionDetails.exception?.description || event.params.exceptionDetails.text);

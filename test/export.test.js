@@ -283,6 +283,56 @@ function summary(options) {
   return rows.slice(1).map(row => Object.fromEntries(rows[0].map((header, index) => [header, row[index]])));
 }
 
+test('11月目标期满后保留3/4，显式更正才改变分母并留存版本', () => {
+  const RoundStore = require('../demo/store');
+  const state = fixture();
+  const base = state.records[0];
+  state.records = ['04', '11', '18'].map(day => ({ ...base, id: 'lecture-' + day,
+    type: 'other', activityTypeId: 'lecture', date: '2026-11-' + day }));
+  const fields = { type: 'other', activityTypeId: 'lecture', deptId: 'medicine', from: '2026-11-01', to: '2026-11-30', target: 4 };
+  const plan = RoundStore.buildActivityPlan(state, null, fields, 'nov', new Date('2026-11-01T08:00:00+08:00'), 'admin');
+  state.activityPlans = [plan];
+  const date = new Date('2026-12-01T00:00:00+08:00');
+  const row = () => summary({ state, type: 'other', deptId: 'medicine', from: fields.from, to: fields.to })[0];
+  const change = fields => RoundStore.buildActivityPlan(state, state.activityPlans[0], fields, 'nov', date, 'admin');
+  assert.equal(row()['活动计划达成率'], '75%');
+  assert.throws(() => change({ target: 6 }), { code: 'PLAN_CORRECTION_REQUIRED' });
+  assert.throws(() => change({ to: '2026-12-31' }), { code: 'PLAN_PERIOD_CLOSED' });
+  state.activityPlans[0] = change({ active: false });
+  assert.equal(row()['计划内完成次数'], 3);
+  assert.equal(row()['活动计划次数'], 4);
+  assert.equal(row()['活动计划达成率'], '75%');
+  assert.throws(() => RoundStore.buildActivityPlan(state, null, fields, 'overlap', date), { code: 'ACTIVITY_PLAN_OVERLAP' });
+  const corrected = change({ target: 6, correctionReason: '教务复核原始计划' });
+  state.activityPlans[0] = corrected;
+  assert.equal(row()['活动计划达成率'], '50%');
+  assert.deepEqual(corrected.corrections, [{ at: date.toISOString(), actorId: 'admin', fromTarget: 4, toTarget: 6, reason: '教务复核原始计划' }]);
+});
+
+test('跨月周任务在两个月历均可查看，应做数和月报只归属开始月份', () => {
+  const RoundStore = require('../demo/store');
+  const { readFileSync } = require('node:fs');
+  const { runInNewContext } = require('node:vm');
+  const window = { RoundStore };
+  runInNewContext(readFileSync(require.resolve('../demo/pages.js'), 'utf8'), { window, RoundStore });
+  const state = fixture();
+  state.asOf = '2026-12-01T09:00:00+08:00';
+  state.tasks = [{ id: 'weekly', type: 'bedside', deptId: 'medicine', date: '2026-11-30',
+    week: '2026-11-30', startDate: '2026-11-30', endDate: '2026-12-04', weeklyTarget: 2 }];
+  state.records = [];
+  const host = { querySelector: () => null, querySelectorAll: () => [] };
+  const app = { today: () => '2026-12-01', actor: () => ({ id: 'admin', role: 'admin' }), state: () => state,
+    store: { ensureTasks() {}, status: () => 'due' }, label: id => RoundStore.labels[id],
+    statusLabel: id => RoundStore.statusInfo[id].label, escape: String, fmtDate: String };
+  for (const [from, to, expected] of [['2026-11-01', '2026-11-30', 1], ['2026-12-01', '2026-12-31', 0]]) {
+    window.RoundPages.render('bedside', host, { date: from }, app);
+    assert.ok(host.innerHTML.includes('<strong>' + expected + '</strong><span>总共应做</span>'));
+    assert.ok(host.innerHTML.includes('data-value="weekly"'));
+    assert.equal(summary({ state, type: 'bedside', deptId: 'medicine', from, to })[0]['应做任务数'], expected);
+  }
+  assert.match(host.innerHTML, /上月延续 1 项/);
+});
+
 function taskFixture() {
   const state = fixture();
   const base = state.records[0];

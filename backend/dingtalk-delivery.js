@@ -14,7 +14,7 @@ function userIds(value) {
   return Array.isArray(value?.string) ? value.string.map(String) : [];
 }
 
-function createDingtalkDelivery({ env = process.env, fetchImpl = fetch, clock = () => new Date(), timeoutMs = 5000 } = {}) {
+function createDingtalkDelivery({ env = process.env, publicOrigin = env.WARD_ROUND_PUBLIC_ORIGIN, fetchImpl = fetch, clock = () => new Date(), timeoutMs = 5000 } = {}) {
   const [appkey, appsecret, agentValue] = required.map(name => (env[name] || '').trim());
   const agentId = Number(agentValue);
   const configured = Boolean(appkey && appsecret && /^[1-9]\d*$/.test(agentValue) && Number.isSafeInteger(agentId));
@@ -68,9 +68,14 @@ function createDingtalkDelivery({ env = process.env, fetchImpl = fetch, clock = 
     }, ambiguous);
   }
 
-  async function send({ recipient, message }) {
+  async function send({ recipient, message, wardTaskId }) {
     if (typeof recipient !== 'string' || !/^[^,\s]{1,128}$/.test(recipient)) throw error('未绑定有效的钉钉员工 ID。', 'failed');
     if (typeof message !== 'string' || !message.trim() || Buffer.byteLength(message) > 2048) throw error('工作通知内容不符合长度限制。', 'failed');
+    if (wardTaskId && publicOrigin) {
+      const link = new URL('/', publicOrigin);
+      link.hash = 'task?' + new URLSearchParams({ id: wardTaskId });
+      message += '\n查看本次任务 ' + link.href;
+    }
     const response = await invoke('asyncsend_v2', {
       userid_list: recipient, to_all_user: false, msg: { msgtype: 'text', text: { content: message } }
     }, true);

@@ -59,6 +59,141 @@ function teachingInput(data, staff, requestId = 'initial') {
   };
 }
 
+test('每周次数按科室任务窗口累计，次日补报计入原周，下一周重新开始', (t) => {
+  const { data, admin, staff, setTime } = fixture(t);
+  const before = data.read().rules.find(rule => rule.type === 'bedside' && rule.deptId === staff.deptId);
+  const rule = data.saveRule(admin, { id: before.id, type: 'bedside', deptId: staff.deptId,
+    startDate: '2026-11-23', endDate: '2026-12-01', weeklyTarget: 2, windowStart: 1, windowEnd: 5, frequency: 'weekly' });
+  assert.equal(rule.weeklyTarget, 2);
+  const read = () => data.state(staff, '2026-11-16', '2026-12-08');
+  let snapshot = read();
+  const weekly = snapshot.tasks.filter(task => task.weeklyTarget);
+  assert.deepEqual(weekly.map(task => [task.startDate, task.endDate]), [
+    ['2026-11-23', '2026-11-27'], ['2026-11-30', '2026-12-01']
+  ]);
+  assert.ok(snapshot.tasks.some(task => task.type === 'bedside' && !task.weeklyTarget && task.week === '2026-11-16'));
+  const [first, second] = weekly;
+  const stateReader = RoundStore.create({}, () => new Date(snapshot.asOf));
+  const status = task => stateReader.status(task, snapshot, snapshot.asOf);
+  const input = (date, requestId, task = first) => ({ type: 'bedside', taskId: task.id, date,
+    teacherId: snapshot.teachers[0].id, topic: '床头带教次数验证', requestId });
+  assert.equal(status(first), 'waiting');
+  setTime('2026-11-24T14:00:00+08:00');
+  assert.throws(() => data.submit(staff, input('2026-11-22', 'outside')), { status: 400 });
+  assert.equal(data.submit(staff, input('2026-11-24', 'first')).id, data.submit(staff, input('2026-11-24', 'first')).id);
+  snapshot = read();
+  assert.deepEqual(RoundStore.taskProgress(first, snapshot), { completed: 1, target: 2 });
+  assert.equal(status(first), 'due');
+  const reminder = data.saveReminder(admin, { type: 'bedside', deptId: staff.deptId, at: '09:00', offsetDays: 0, atWindowEnd: true });
+  data.runReminders(admin);
+  assert.equal(data.read().notificationJobs.some(job => job.ruleId === reminder.id), false);
+  setTime('2026-11-27T23:59:59+08:00');
+  data.runReminders(admin);
+  assert.ok(data.read().notificationJobs.some(job => job.ruleId === reminder.id && job.reminderDate === '2026-11-27'));
+  const secondRecord = data.submit(staff, input('2026-11-27', 'second'));
+  snapshot = read();
+  assert.equal(status(first), 'done');
+  setTime('2026-11-28T00:00:00+08:00');
+  data.voidRecord(admin, secondRecord.id, { reason: '撤销重复带教' });
+  snapshot = read();
+  assert.equal(status(first), 'grace');
+  const late = data.submit(staff, input('2026-11-27', 'late'));
+  assert.equal(late.completion, 'late');
+  snapshot = read();
+  assert.equal(status(first), 'late');
+  assert.deepEqual(RoundStore.taskProgress(first, snapshot), { completed: 2, target: 2 });
+  setTime('2026-11-29T00:00:00+08:00');
+  assert.throws(() => data.submit(staff, { ...input('2026-11-27', 'expired'), topic: '截止后另一次带教' }),
+    { code: 'TASK_EXPIRED' });
+  setTime('2026-11-30T08:00:00+08:00');
+  snapshot = read();
+  assert.equal(status(second), 'due');
+  assert.deepEqual(RoundStore.taskProgress(second, snapshot), { completed: 0, target: 2 });
+});
+
+test('同场活动默认只计一次，补充原记录或说明区别后另建', (t) => {
+  const { data, staff } = fixture(t);
+  const fields = { type: 'non-teaching', date: '2026-11-17', teacherId: 'teacher-medicine-1',
+    topic: '同日病例讨论', requestId: 'same-event-a' };
+  const first = data.submit(staff, fields);
+  assert.throws(() => data.submit(staff, { ...fields, requestId: 'same-event-b' }),
+    { code: 'POSSIBLE_DUPLICATE' });
+  const merged = data.updateRecord(staff, first.id, { notes: '补充现场说明', reason: '同场活动合并补充' });
+  assert.equal(merged.notes, '补充现场说明');
+  assert.equal(data.read().records.filter(item => item.type === 'non-teaching').length, 1);
+  const separate = data.submit(staff, { ...fields, requestId: 'same-event-c', confirmDistinct: true,
+    distinctReason: '上午和下午分别进行了两场' });
+  assert.equal(separate.distinctReason, '上午和下午分别进行了两场');
+  assert.equal(data.read().records.filter(item => item.type === 'non-teaching').length, 2);
+});
+
+test('多人更正以记录版本防止覆盖较新内容', (t) => {
+  const { data, staff } = fixture(t);
+  const first = data.submit(staff, { type: 'non-teaching', date: '2026-11-17',
+    teacherId: 'teacher-medicine-1', topic: '共同维护记录' });
+  const updated = data.updateRecord(staff, first.id, { expectedRevision: 0,
+    notes: '第一位老师的更正', reason: '补充说明' });
+  assert.equal(updated.revisions.length, 1);
+  assert.throws(() => data.updateRecord(staff, first.id, { expectedRevision: 0,
+    notes: '另一位老师的旧页面内容', reason: '旧页面保存' }), { code: 'RECORD_VERSION_CHANGED' });
+  assert.equal(data.read().records[0].notes, '第一位老师的更正');
+  const current = data.updateRecord(staff, first.id, { expectedRevision: 1,
+    notes: '核对后追加的内容', reason: '重新打开后补充' });
+  assert.equal(current.notes, '核对后追加的内容');
+});
+
+test('本地演示更正会保存主题、教师和日期，并拒绝旧页面覆盖', () => {
+  const entries = new Map();
+  const storage = { getItem: key => entries.get(key) ?? null, setItem: (key, value) => entries.set(key, value) };
+  const local = RoundStore.create(storage, () => new Date('2026-11-17T18:00:00+08:00'));
+  const first = local.submit({ type: 'non-teaching', deptId: 'medicine', userId: 'teacher1',
+    date: '2026-11-17', teacherId: 'teacher-medicine-1', topic: '本地演示原主题' });
+  const changed = local.updateRecord(first.id, { expectedRevision: 0, topic: '本地演示新主题',
+    teacherId: 'teacher-medicine-2', date: '2026-11-16', notes: '补充活动说明', reason: '核对更正',
+    updatedBy: 'teacher1' });
+  assert.equal(changed.topic, '本地演示新主题');
+  assert.equal(changed.teacherName, '王老师');
+  assert.equal(changed.date, '2026-11-16');
+  assert.equal(changed.notes, '补充活动说明');
+  assert.throws(() => local.updateRecord(first.id, { expectedRevision: 0,
+    notes: '旧页面内容', reason: '旧页面保存' }), { code: 'RECORD_VERSION_CHANGED' });
+});
+
+test('同场补充录音后排队转写，已确认纪要不被覆盖', (t) => {
+  const { data, staff } = fixture(t);
+  const first = data.submit(staff, { type: 'non-teaching', date: '2026-11-17',
+    teacherId: 'teacher-medicine-1', topic: '临床讨论录音补充' });
+  const audio = { id: 'merge-audio', name: '录音.wav', type: 'audio/wav', size: 1024 };
+  const resolve = refs => refs.map(() => audio);
+  const merged = data.updateRecord(staff, first.id, { reason: '同场补充录音',
+    appendAttachments: [{ id: audio.id }] }, resolve, { autoTranscribe: true });
+  assert.deepEqual(merged.transcription, { status: 'queued', attachmentId: audio.id });
+  assert.equal(data.read().records.length, 1);
+  const nextAudio = { id: 'merge-audio-next', name: '追加片段.wav', type: 'audio/wav', size: 1024 };
+  const appended = data.updateRecord(staff, first.id, { reason: '同场追加片段',
+    appendAttachments: [{ id: nextAudio.id }] }, refs => refs.map(({ id }) => id === audio.id ? audio : nextAudio),
+  { autoTranscribe: true });
+  assert.deepEqual(appended.transcription.attachmentIds, [audio.id, nextAudio.id]);
+  data.finishTranscription(merged, [{ transcript: '旧任务只处理第一段', summary: '' }]);
+  assert.equal(data.read().records[0].transcription.status, 'queued');
+  data.updateMemo(staff, first.id, { status: 'confirmed', transcript: '已核对的原文', text: '纪要' });
+  const secondAudio = { id: 'merge-audio-two', name: '第二段录音.wav', type: 'audio/wav', size: 1024 };
+  const confirmed = data.updateRecord(staff, first.id, { reason: '追加第二段录音',
+    appendAttachments: [{ id: secondAudio.id }] }, refs => refs.map(({ id }) =>
+    id === audio.id ? audio : id === nextAudio.id ? nextAudio : secondAudio),
+  { autoTranscribe: true });
+  assert.equal(confirmed.transcription.attachmentId, audio.id);
+  assert.equal(confirmed.memo.transcript, '已核对的原文');
+});
+
+test('排班规则结束日期包含当天，批量排班生成不超过结束日', (t) => {
+  const { data, admin } = fixture(t);
+  const { rules: [rule] } = data.saveRules(admin, { type: 'non-teaching', deptIds: ['medicine'], weekdays: [3],
+    startDate: '2026-11-18', endDate: '2026-11-25', frequency: 'weekly' });
+  const tasks = data.state(admin, '2026-11-17', '2026-12-09').tasks.filter(task => task.ruleId === rule.id);
+  assert.deepEqual(tasks.map(task => task.date), ['2026-11-18', '2026-11-25']);
+});
+
 test('用户持久化、密码重置、停用和最后一位管理员保护', (t) => {
   const f = fixture(t);
   const { data, admin, staff, staffSession } = f;
@@ -131,6 +266,24 @@ test('带教教师名录由账号派生，账号增删改自动同步', (t) => {
   f.close(data);
   const restarted = f.open();
   assert.equal(restarted.read().teachers.find((item) => item.id === created.id)?.active, false);
+});
+
+test('科室人员可代报，带教资格单独维护并在重启后保留', (t) => {
+  const f = fixture(t);
+  const { data, admin, staff } = f;
+  const student = data.saveUser(admin, { username: 'student-1', name: '实习生', deptId: staff.deptId,
+    role: 'staff', password: 'student-test', canTeach: false });
+  const fields = { type: 'non-teaching', date: '2026-11-17', topic: '科室代报', teacherId: staff.id };
+  assert.equal(data.submit(student, fields).userId, student.id);
+  assert.throws(() => data.submit(student, { ...fields, teacherId: student.id }), /有效|启用的带教教师/);
+  data.saveUser(admin, { ...student, canTeach: true });
+  const record = data.submit(student, { ...fields, teacherId: student.id });
+  data.saveUser(admin, { ...student, canTeach: false });
+  assert.equal(data.read().records.find(item => item.id === record.id).teacherName, '实习生');
+  f.close(data);
+  const reopened = f.open();
+  assert.equal(reopened.read().users.find(item => item.id === student.id).canTeach, false);
+  assert.equal(reopened.read().teachers.some(item => item.id === student.id && item.active !== false), false);
 });
 
 test('调科改名及升任管理员保留历史教师，原科室仍能筛选和更正', (t) => {
@@ -277,7 +430,7 @@ test('床头同周保留任一有效记录仍达标，全部撤销后恢复待�
     type: 'bedside', date: '2026-11-17', teacherId: 'teacher-medicine-1', topic: '周内带教'
   };
   const first = data.submit(staff, { ...fields, taskId: task.id });
-  const extra = data.submit(staff, fields);
+  const extra = data.submit(staff, { ...fields, topic: '周内第二场带教' });
   const statusStore = RoundStore.create({}, f.clock);
   data.voidRecord(admin, first.id, { reason: '原记录需要撤销' });
   assert.equal(statusStore.status(task, data.state(staff)), 'done');
@@ -392,7 +545,7 @@ test('非教学日查房可同时配置周期和次数目标，直接记录独�
   const directRecord = data.submit(staff, input);
   assert.equal(directRecord.taskId, null);
   assert.throws(() => data.submit(staff, { ...input, taskId: task.id, date: '2026-11-16' }), { status: 400 });
-  const taskRecord = data.submit(staff, { ...input, taskId: task.id });
+  const taskRecord = data.submit(staff, { ...input, topic: '科室计划内查房', taskId: task.id });
   assert.equal(taskRecord.taskId, task.id);
   assert.equal(taskRecord.completion, 'done');
   assert.throws(() => data.updateRecord(admin, taskRecord.id, { date: '2026-11-16', reason: '核验计划日期约束' }), { status: 400 });

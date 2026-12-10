@@ -70,7 +70,7 @@ function hasPendingTemporaryTask(state, field, id) {
     && !task.cancelledAt && !reported.has(task.id));
 }
 
-function createCatalog({ read, write, adminWrite, userFor, auditEntry, revokeSessions }) {
+function createCatalog({ read, write, adminWrite, userFor, auditEntry, revokeSessions, clock = () => new Date() }) {
   function snapshot() {
     const state = read();
     for (const collection of ['departments', 'teachers', 'activityTypes']) {
@@ -189,7 +189,7 @@ function createCatalog({ read, write, adminWrite, userFor, auditEntry, revokeSes
       const fields = inputObject(input);
       const state = snapshot();
       const existing = existingItem(state.activityPlans, fields.id, '活动计划');
-      const plan = buildActivityPlan(state, existing, fields, existing?.id || 'activity-plan-' + randomUUID());
+      const plan = buildActivityPlan(state, existing, fields, existing?.id || 'activity-plan-' + randomUUID(), clock(), user.id);
       return persist(state, 'activityPlans', existing, plan, user, 'activity-plan');
     });
   }

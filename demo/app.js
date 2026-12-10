@@ -21,7 +21,7 @@
     waiting: '等待开始', due: '待上报', grace: '待补报',
     done: '已完成', late: '补报完成', overdue: '逾期未完成', cancelled: '已撤销'
   };
-  const routes = new Set(['home', ...Object.keys(labels), 'settings', 'report', 'record', 'statistics']);
+  const routes = new Set(['home', ...Object.keys(labels), 'settings', 'report', 'record', 'statistics', 'task']);
   let releaseView;
   let renderVersion = 0;
   let routeRequest;
@@ -43,6 +43,22 @@
     today: () => RoundStore.today(remote && store?.read()?.asOf ? new Date(store.read().asOf) : new Date()),
     label: type => store?.read()?.applications?.find(item => item.id === type)?.name || labels[type] || '教学活动',
     statusLabel: status => statusLabels[status] || status,
+    teachingGoal(state, deptId, date) {
+      return (state.activityPlans || []).find(plan => plan.type === 'teaching' && plan.deptId === deptId
+        && RoundStore.countsInPlanStatistics(plan) && plan.target > 0 && plan.from <= date && date <= plan.to);
+    },
+    async showTeachingGoalProgress(element, goal) {
+      if (!element || !goal) return;
+      try {
+        const progress = remote
+          ? Math.min(goal.target, (await store.records({ type: 'teaching', deptId: goal.deptId, from: goal.from,
+            to: goal.to, pageSize: 1 })).total)
+          : RoundStore.activityPlanProgress([goal], store.read().records.filter(record => !record.voidedAt)).completed;
+        if (element.isConnected) element.textContent = '已完成 ' + progress + '/' + goal.target + ' 次';
+      } catch (error) {
+        if (element.isConnected && !app.handleError(error)) element.textContent = '目标 ' + goal.target + ' 次，进度暂未加载';
+      }
+    },
     aiSummaryReady: () => integrationState?.summarize?.mode === 'ai',
     fmtDate(iso) {
       if (!/^\d{4}-\d{2}-\d{2}$/.test(iso || '')) return '—';
@@ -211,7 +227,7 @@
         message.hidden = true;
         dingtalkButton.disabled = true;
         try {
-          const { url, state } = await store.dingtalkAuthUrl(window.location.hash.slice(1).split('?')[0] || 'home');
+          const { url, state } = await store.dingtalkAuthUrl(window.location.hash.slice(1) || 'home');
           try { window.sessionStorage.setItem('ward-round-dingtalk-state', state); } catch { /* 无痕模式下没有会话存储也能继续。 */ }
           window.location.assign(url);
         } catch (error) {
@@ -242,14 +258,17 @@
     const state = query.get('state') || hashQuery.get('state') || storedState;
     sessionReady = false;
     render();
+    let returnRoute = 'home';
     try {
-      const { user } = await store.dingtalkLogin(code, state);
+      const result = await store.dingtalkLogin(code, state);
+      const { user } = result;
+      returnRoute = result.returnRoute || 'home';
       sessionUser = user;
       signInMessage = '';
     } catch (error) {
       signInMessage = error.message;
     }
-    window.history.replaceState(null, '', window.location.pathname + '#home');
+    window.history.replaceState(null, '', window.location.pathname + '#' + returnRoute);
     sessionReady = true;
     render();
   }
@@ -281,7 +300,7 @@
     const params = Object.fromEntries(new URLSearchParams(query));
     window.scrollTo(0, 0);
     document.title = (labels[view] || ({
-      settings: '管理设置', report: '新建上报', record: '记录详情', statistics: '数据统计'
+      settings: '管理设置', report: '新建上报', record: '记录详情', statistics: '数据统计', task: '任务详情'
     })[view] || '工作台') + ' · 教学查房上报系统';
     const viewApp = Object.create(app);
     viewApp.isCurrent = () => renderVersion === version && window.location.hash === hash;
@@ -292,9 +311,9 @@
         routeRequest = new AbortController();
         const data = await store.load(from, to, routeRequest.signal, {
           recordId: view === 'record' ? params.id : undefined,
-          taskId: view === 'report' ? params.taskId : undefined,
-          manageTemporary: view === 'settings' && (['schedule', 'temporary'].includes(params.section)
-            || params.editTask || params.adminSection === 'temporaryTasks') ? '1' : undefined,
+          taskId: view === 'report' ? params.taskId : view === 'task' ? params.id : undefined,
+          manageTemporary: view === 'settings' && (['schedule', 'temporary', 'goals'].includes(params.section)
+            || !params.section || params.editTask || params.adminSection === 'temporaryTasks') ? '1' : undefined,
           workbench: view === 'home' ? '1' : undefined
         });
         if (!viewApp.isCurrent()) return;

@@ -5,7 +5,6 @@ const { DatabaseSync } = require('node:sqlite');
 const RoundStore = require('../demo/store.js');
 const { createCatalog, defaultApplications } = require('./catalog');
 const { createReminders } = require('./reminders');
-const { maxTranscriptionBytes } = require('./integrations');
 
 const dayMs = 86_400_000;
 const sessionLifeMs = 12 * 60 * 60 * 1000;
@@ -18,8 +17,8 @@ const defaultPasswords = Object.freeze({
   'teacher3': '123456'
 });
 
-function fail(status, message) {
-  throw Object.assign(new Error(message), { status });
+function fail(status, message, code) {
+  throw Object.assign(new Error(message), { status, ...(code ? { code } : {}) });
 }
 
 function dateValue(date) {
@@ -227,13 +226,18 @@ function createData({ databasePath, passwords, clock = () => new Date(), lateGra
       }
     }
 
-    function syncUsers(snapshot) {
+    function syncUsers(snapshot, changedUser) {
       const referenced = saveHistoricalTeacherNames(snapshot);
       saveHistoricalReporterNames(snapshot);
-      const users = allUsers.all().map(safeUser);
+      const eligibility = new Map((snapshot.users || []).map(user => [user.id, user.canTeach]));
+      if (changedUser) eligibility.set(changedUser.id, changedUser.canTeach);
+      const users = allUsers.all().map(row => {
+        const user = safeUser(row);
+        return user.role === 'staff' && eligibility.get(user.id) === false ? { ...user, canTeach: false } : user;
+      });
       // Existing records keep their own teacher name and department even if the account moves.
       const current = users
-        .filter((user) => user.role !== 'admin' && user.id !== 'phone')
+        .filter((user) => user.role !== 'admin' && user.id !== 'phone' && user.canTeach !== false)
         .map((user) => ({ id: user.id, name: user.name, deptId: user.deptId, active: user.active !== false }));
       const currentIds = new Set(current.map(user => user.id));
       const accountIds = new Set(users.map(user => user.id));
@@ -540,10 +544,12 @@ function createData({ databasePath, passwords, clock = () => new Date(), lateGra
 
     function saveRule(actor, input) {
       return adminWrite(actor, () => {
-        const { id, type, deptId, weekday, startDate, frequency, activityTypeId } = recordObject(input);
+        const { id, type, deptId, weekday, startDate, endDate, frequency, activityTypeId,
+          weeklyTarget, windowStart, windowEnd } = recordObject(input);
         if (!store.read().departments.some(item => item.id === deptId && item.active !== false)) fail(400, '请选择启用的科室。');
         const before = id ? store.read().rules.find((rule) => rule.id === id) : undefined;
-        const rule = store.saveRule({ id, type, deptId, weekday, startDate, frequency, activityTypeId });
+        const rule = store.saveRule({ id, type, deptId, weekday, startDate, endDate, frequency, activityTypeId,
+          weeklyTarget, windowStart, windowEnd });
         auditEntry(userFor(actor), id ? 'rule.update' : 'rule.create', 'rule', rule.id, before, rule);
         return rule;
       });
@@ -551,14 +557,14 @@ function createData({ databasePath, passwords, clock = () => new Date(), lateGra
 
     function saveRules(actor, input) {
       return adminWrite(actor, () => {
-        const { type, deptIds, weekdays, startDate, frequency, activityTypeId } = recordObject(input);
+        const { type, deptIds, weekdays, startDate, endDate, frequency, activityTypeId } = recordObject(input);
         if (!Array.isArray(deptIds) || !deptIds.length || deptIds.length > 100 || !Array.isArray(weekdays) || !weekdays.length || weekdays.length > 7
             || deptIds.some(id => typeof id !== 'string') || weekdays.some(day => !Number.isInteger(day) || day < 0 || day > 6)) fail(400, '请选择科室及执行星期。');
         const rules = [], skipped = [];
         for (const deptId of new Set(deptIds)) for (const weekday of new Set(weekdays)) {
           if (!store.read().departments.some(item => item.id === deptId && item.active !== false)) fail(400, '请选择启用的科室。');
           try {
-            const rule = store.saveRule({ type, deptId, weekday, startDate, frequency, activityTypeId });
+            const rule = store.saveRule({ type, deptId, weekday, startDate, endDate, frequency, activityTypeId });
             rules.push(rule);
             auditEntry(userFor(actor), 'rule.create', 'rule', rule.id, undefined, rule);
           } catch (error) {
@@ -592,7 +598,7 @@ function createData({ databasePath, passwords, clock = () => new Date(), lateGra
       });
     }
 
-    const catalog = createCatalog({ read: store.read, write: writeSnapshot, adminWrite, userFor, auditEntry,
+    const catalog = createCatalog({ read: store.read, write: writeSnapshot, adminWrite, userFor, auditEntry, clock,
       revokeSessions: id => deleteUserSessions.run(id) });
 
     const reminders = createReminders({
@@ -627,6 +633,7 @@ function createData({ databasePath, passwords, clock = () => new Date(), lateGra
         const name = typeof fields.name === 'string' ? fields.name.trim() : '';
         if (!name || name.length > 80) fail(400, '请填写 80 字以内的姓名。');
         if (!['admin', 'staff'].includes(fields.role)) fail(400, '请选择有效角色。');
+        if (fields.canTeach !== undefined && typeof fields.canTeach !== 'boolean') fail(400, '带教资格配置无效。');
         if (fields.active !== undefined && typeof fields.active !== 'boolean') fail(400, '用户启用状态格式不正确。');
         const active = fields.active ?? existing?.active ?? true;
         if (!snapshot.departments.some((item) => item.id === fields.deptId && (item.active !== false || (!active && existing?.deptId === item.id)))) fail(400, '请选择启用的科室。');
@@ -647,6 +654,8 @@ function createData({ databasePath, passwords, clock = () => new Date(), lateGra
           if (admins <= 1) fail(409, '至少保留一名启用的教务管理员。');
         }
         const user = { id, name, deptId: fields.deptId, role: fields.role, active };
+        const previousCanTeach = snapshot.users.find(item => item.id === id)?.canTeach;
+        if (user.role === 'staff' && (fields.canTeach ?? previousCanTeach) === false) user.canTeach = false;
         upsertUser.run(user.id, user.name, user.deptId, user.role, active ? 1 : 0);
         if (!existing || changePassword) {
           const { salt, hash } = hashPassword(fields.password);
@@ -655,9 +664,10 @@ function createData({ databasePath, passwords, clock = () => new Date(), lateGra
         if (existing && (changePassword || permissionsChanged || !active || existing.role !== user.role || existing.deptId !== user.deptId)) {
           deleteUserSessions.run(user.id);
         }
-        syncUsers(snapshot);
+        syncUsers(snapshot, user);
         auditEntry(actingUser, existing ? 'user.update' : 'user.create', 'user', user.id,
-          existing || undefined, { ...user, applicationIds: personalApplications(snapshot, id), passwordChanged: !existing || changePassword });
+          existing ? { ...existing, canTeach: existing.role === 'staff' && previousCanTeach !== false } : undefined,
+          { ...user, canTeach: user.role === 'staff' && user.canTeach !== false, applicationIds: personalApplications(snapshot, id), passwordChanged: !existing || changePassword });
         return user;
       });
     }
@@ -671,7 +681,7 @@ function createData({ databasePath, passwords, clock = () => new Date(), lateGra
     function recordSummary(record) {
       return {
         id: record.id, type: record.type, deptId: record.deptId, taskId: record.taskId,
-        date: record.date, teacherId: record.teacherId, teacherName: record.teacherName, topic: record.topic,
+        date: record.date, plannedDate: record.plannedDate, teacherId: record.teacherId, teacherName: record.teacherName, topic: record.topic,
         activityTypeId: record.activityTypeId, participants: record.participants,
         attachmentIds: record.attachments.map((item) => item.id),
         submittedAt: record.submittedAt, completion: record.completion,
@@ -690,7 +700,7 @@ function createData({ databasePath, passwords, clock = () => new Date(), lateGra
       return applyStore(() => RoundStore.validateAttachments(canonical));
     }
 
-    function updateRecord(actor, id, patch, resolveAttachments) {
+    function updateRecord(actor, id, patch, resolveAttachments, { autoTranscribe = false } = {}) {
       return transaction(() => {
         let snapshot = store.read();
         const user = userFor(actor);
@@ -701,7 +711,24 @@ function createData({ databasePath, passwords, clock = () => new Date(), lateGra
         if (record.voidedAt) fail(409, '已撤销的记录不能更正。');
         const fields = recordObject(patch);
         const reason = reasonFrom(fields);
+        if (Object.hasOwn(fields, 'expectedRevision')) {
+          if (!Number.isInteger(fields.expectedRevision) || fields.expectedRevision < 0) {
+            fail(400, '记录版本号无效。');
+          }
+          if (fields.expectedRevision !== (record.revisions || []).length) {
+            fail(409, '记录已被其他人更新，请重新打开核对后再保存。', 'RECORD_VERSION_CHANGED');
+          }
+          delete fields.expectedRevision;
+        }
         const editable = ['topic', 'teacherId', 'notes', 'participants', 'activityTypeId', 'date', 'attachments'];
+        if (Object.hasOwn(fields, 'appendAttachments')) {
+          if (!Array.isArray(fields.appendAttachments) || !fields.appendAttachments.length || Object.hasOwn(fields, 'attachments')) {
+            fail(400, '请选取要追加的材料。');
+          }
+          const existing = new Set(record.attachments.map(item => item.id));
+          fields.attachments = [...record.attachments, ...fields.appendAttachments.filter(item => !existing.has(item?.id))];
+          delete fields.appendAttachments;
+        }
         if (Object.keys(fields).some((key) => key !== 'reason' && !editable.includes(key))) {
           fail(400, '请只提交允许更正的记录字段。');
         }
@@ -730,14 +757,24 @@ function createData({ databasePath, passwords, clock = () => new Date(), lateGra
           snapshot = store.read();
           record = snapshot.records.find((item) => item.id === id);
           const scheduled = snapshot.tasks.some(item => item.type === 'teaching' && item.deptId === record.deptId
-            && item.date === next.date && item.active !== false && !item.cancelledAt);
+            && (item.weeklyTarget ? item.startDate <= next.date && next.date <= item.endDate : item.date === next.date)
+            && item.active !== false && !item.cancelledAt);
           if (scheduled) fail(409, '当天已有本科室教学查房排班，不能将无排班记录改到此日期。');
         }
         const task = record.taskId ? snapshot.tasks.find((item) => item.id === record.taskId) : null;
         if (record.taskId && !task) fail(409, '原上报任务不可用，请联系教务管理员。');
-        if (task?.type === 'teaching' && next.date !== task.date) fail(400, '教学查房发生日期须与原计划日期一致。');
-        if (task?.type === 'non-teaching' && next.date !== task.date) fail(400, '活动日期须与原周期任务日期一致。');
-        if (task?.type === 'other' && (next.date !== task.date || next.activityTypeId !== task.activityTypeId)) {
+        if (task?.weeklyTarget && (next.date < task.startDate || next.date > task.endDate)) {
+          fail(400, '活动日期须在原任务规定的日期范围内。');
+        }
+        if (task?.type === 'teaching' && !task.weeklyTarget) {
+          if (record.plannedDate) {
+            if (next.date < task.date || next.date > RoundStore.today(Date.parse(record.submittedAt))) {
+              fail(400, '实际查房日期须在原计划日期与首次提交日期之间。');
+            }
+          } else if (next.date !== task.date) fail(400, '历史记录的日期须与原计划日期一致。');
+        }
+        if (task?.type === 'non-teaching' && !task.weeklyTarget && next.date !== task.date) fail(400, '活动日期须与原周期任务日期一致。');
+        if (task?.type === 'other' && ((!task.weeklyTarget && next.date !== task.date) || next.activityTypeId !== task.activityTypeId)) {
           fail(400, task.source === 'temporary' ? '活动日期和活动类型须与原临时任务一致。' : '活动日期和活动类型须与原周期任务一致。');
         }
         if (record.type === 'bedside' && RoundStore.weekStart(next.date) !== record.week) {
@@ -757,8 +794,21 @@ function createData({ databasePath, passwords, clock = () => new Date(), lateGra
         }
         if (Object.hasOwn(fields, 'attachments')) {
           next.attachments = canonicalAttachments(fields.attachments, user, resolveAttachments, { recordId: id, record, state: snapshot });
-          if (next.transcription && !next.attachments.some(item => item.id === next.transcription.attachmentId)) {
+          if (next.transcription && !(next.transcription.attachmentIds || [next.transcription.attachmentId])
+            .every(id => next.attachments.some(item => item.id === id))) {
             delete next.transcription;
+          }
+        }
+        if (autoTranscribe && !next.memo?.transcript && next.memo?.status !== 'confirmed') {
+          const previousIds = new Set(record.attachments.map(item => item.id));
+          const addedIds = next.attachments.filter(item => !previousIds.has(item.id) && item.type.startsWith('audio/'))
+            .map(item => item.id);
+          if (addedIds.length) {
+            const pendingIds = next.transcription?.status === 'queued'
+              ? next.transcription.attachmentIds || [next.transcription.attachmentId] : [];
+            const audioIds = [...new Set([...pendingIds, ...addedIds])];
+            next.transcription = { status: 'queued', attachmentId: audioIds[0],
+              ...(audioIds.length > 1 ? { attachmentIds: audioIds } : {}) };
           }
         }
         const before = Object.fromEntries(editable.map((key) => [key, record[key]]));
@@ -800,7 +850,7 @@ function createData({ databasePath, passwords, clock = () => new Date(), lateGra
         const user = userFor(actor);
         const task = snapshot.tasks.find((item) => item.id === taskId);
         if (!task) fail(404, '找不到这条排班任务。');
-        if (task.type !== 'teaching' || store.status(task, snapshot) !== 'overdue') {
+        if (task.type !== 'teaching' || task.weeklyTarget || store.status(task, snapshot) !== 'overdue') {
           fail(409, '仅能为逾期未完成的教学查房任务授权补报。');
         }
         const fields = recordObject(input);
@@ -855,8 +905,9 @@ function createData({ databasePath, passwords, clock = () => new Date(), lateGra
           fail(400, '上报请求编号格式不正确。');
         }
         const inputRecord = {
-          type, taskId, date, teacherId, topic, activityTypeId, participants, notes, requestId, memo: fields.memo,
-          unscheduled: unscheduled === true,
+          type, taskId, date, performedDate: fields.performedDate, teacherId, topic, activityTypeId, participants, notes, requestId, memo: fields.memo,
+          unscheduled: unscheduled === true, confirmDistinct: fields.confirmDistinct,
+          distinctReason: fields.distinctReason,
           userId: user.id, deptId, attachments: []
         };
         const previous = requestId?.trim()
@@ -874,12 +925,12 @@ function createData({ databasePath, passwords, clock = () => new Date(), lateGra
         const saved = applyStore(() => store.submit(inputRecord, {
           allowLate: Boolean(grant), lateExpiresAt: grant?.expiresAt
         }));
-        const recording = autoTranscribe && !saved.memo?.transcript && saved.attachments.find(item => (
-          item.type.startsWith('audio/') && item.size <= maxTranscriptionBytes
-        ));
-        if (recording) saved.transcription = { status: 'queued', attachmentId: recording.id };
+        const audioIds = autoTranscribe && !saved.memo?.transcript
+          ? saved.attachments.filter(item => item.type.startsWith('audio/')).map(item => item.id) : [];
+        if (audioIds.length) saved.transcription = { status: 'queued', attachmentId: audioIds[0],
+          ...(audioIds.length > 1 ? { attachmentIds: audioIds } : {}) };
         if (grant) saved.lateGrantId = grant.id;
-        if (recording || grant) {
+        if (audioIds.length || grant) {
           const next = store.read();
           next.records[next.records.findIndex((item) => item.id === saved.id)] = saved;
           writeSnapshot(next);
@@ -889,7 +940,7 @@ function createData({ databasePath, passwords, clock = () => new Date(), lateGra
             .run(saved.submittedAt, saved.id, grant.id);
         }
         auditEntry(user, 'record.submit', 'record', saved.id, undefined, recordSummary(saved),
-          grant ? grant.reason : '');
+          grant ? grant.reason : saved.distinctReason || '');
         if (saved.memo) {
           const { status, transcript, text } = saved.memo;
           auditEntry(user, 'memo.save', 'record', saved.id, { status: null },
@@ -899,26 +950,36 @@ function createData({ databasePath, passwords, clock = () => new Date(), lateGra
       });
     }
 
-    function finishTranscription({ id, transcription: job }, transcript) {
+    function finishTranscription({ id, transcription: job }, parts) {
       return transaction(() => {
         const snapshot = store.read();
         const record = snapshot.records.find(item => item.id === id);
         if (record?.transcription?.status !== 'queued' || record.transcription.attachmentId !== job.attachmentId) return;
-        if (record.voidedAt || !record.attachments.some(item => item.id === job.attachmentId)) {
+        const ids = job.attachmentIds || [job.attachmentId];
+        const currentIds = record.transcription.attachmentIds || [record.transcription.attachmentId];
+        if (JSON.stringify(ids) !== JSON.stringify(currentIds)) return;
+        if (record.voidedAt || !ids.every(id => record.attachments.some(item => item.id === id))) {
           delete record.transcription;
         } else if (record.memo?.transcript || record.memo?.status === 'confirmed') {
           record.transcription.status = 'skipped';
-        } else if (!transcript || transcript.length > 8000) {
-          record.transcription.status = 'failed';
-          if (transcript) record.transcription.error = 'too-long';
         } else {
-          record.transcription.status = 'completed';
-          record.memo = {
-            ...RoundStore.memoFields({ transcript, status: 'draft' }, { previous: record.memo }),
-            updatedBy: 'system', updatedAt: new Date(time()).toISOString()
-          };
-          auditEntry({ id: 'system', name: '系统' }, 'memo.transcribe', 'record', id, undefined,
-            { attachmentId: job.attachmentId, transcriptLength: transcript.length });
+          const combine = field => parts.map((part, index) => part?.[field]
+            ? (ids.length > 1 ? '录音 ' + (index + 1) + '\n' : '') + part[field] : '').filter(Boolean).join('\n\n');
+          const transcript = combine('transcript');
+          const text = record.memo?.text || combine('summary');
+          const failures = ids.filter((_, i) => !parts[i]?.transcript);
+          if (failures.length) record.transcription.failedIds = failures;
+          const tooLong = transcript.length > RoundStore.memoLimits.transcript || text.length > RoundStore.memoLimits.text;
+          if (!transcript || tooLong) {
+            record.transcription.status = 'failed';
+            if (tooLong) record.transcription.error = 'too-long';
+          } else {
+            record.transcription.status = failures.length ? 'partial' : 'completed';
+            record.memo = { ...RoundStore.memoFields({ transcript, text, status: 'draft' }), version: (record.memo?.version || 0) + 1,
+              updatedBy: 'system', updatedAt: new Date(time()).toISOString() };
+            auditEntry({ id: 'system', name: '系统' }, 'memo.transcribe', 'record', id, undefined,
+              { attachmentIds: ids, failedIds: failures, transcriptLength: transcript.length, summaryLength: text.length });
+          }
         }
         writeSnapshot(snapshot);
       });
@@ -938,11 +999,14 @@ function createData({ databasePath, passwords, clock = () => new Date(), lateGra
           transcript,
           text,
           status,
+          expectedVersion: input.expectedVersion,
+          reason: input.reason,
           updatedBy: user.id,
           updatedAt: new Date(time()).toISOString()
         }));
         auditEntry(user, status === 'confirmed' ? 'memo.confirm' : 'memo.save', 'record', id,
-          { status: record.memo?.status || null }, { status, transcriptLength: transcript.length, textLength: text.length });
+          { status: record.memo?.status || null }, { status, version: saved.memo.version, transcriptLength: transcript.length, textLength: text.length },
+          record.memo?.status === 'confirmed' ? input.reason : '');
         return saved;
       });
     }

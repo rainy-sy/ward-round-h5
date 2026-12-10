@@ -1,7 +1,10 @@
 const http = require('node:http');
 const https = require('node:https');
 const { mkdirSync, readFileSync, createReadStream, statSync } = require('node:fs');
-const { readFile } = require('node:fs/promises');
+const { readFile, mkdtemp, readdir, unlink, rmdir } = require('node:fs/promises');
+const { execFile } = require('node:child_process');
+const { promisify } = require('node:util');
+const { tmpdir } = require('node:os');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const { today, weekStart, addDays } = require('./demo/store');
@@ -255,7 +258,32 @@ function requestHandler(data, media, network) {
   async function transcribeAttachment(attachment) {
     if (!attachment) throw fault(404, '找不到这段录音，请重新上传后再转写。');
     if (!/^audio\//.test(attachment.type || '')) throw fault(400, '只有录音文件可以转写。');
-    if (attachment.size > maxTranscriptionBytes) throw fault(400, '录音超过 25MB，请缩短录音后再转写。');
+    if (attachment.size > maxTranscriptionBytes) {
+      const folder = await mkdtemp(path.join(tmpdir(), 'ward-transcribe-'));
+      try {
+        const encoder = network.ffmpegPath || process.env.WARD_ROUND_FFMPEG || 'ffmpeg';
+        try {
+          await promisify(execFile)(encoder, ['-nostdin', '-loglevel', 'error', '-protocol_whitelist', 'file,pipe',
+            '-i', attachment.path, '-map', '0:a:0', '-ac', '1', '-ar', '16000', '-c:a', 'libmp3lame', '-b:a', '48k',
+            '-f', 'segment', '-segment_time', '600', '-reset_timestamps', '1', path.join(folder, '%06d.mp3')],
+          { windowsHide: true, timeout: 180000 });
+        } catch {
+          throw fault(503, '长录音分段处理失败，请核对服务端 FFmpeg 音频编码配置。原始录音已保留。');
+        }
+        const chunks = (await readdir(folder)).filter(file => /^\d{6}\.mp3$/.test(file)).sort();
+        if (!chunks.length) throw fault(422, '录音没有可转写的音轨。');
+        const results = [];
+        for (const chunk of chunks) {
+          const blob = new Blob([await readFile(path.join(folder, chunk))], { type: 'audio/mpeg' });
+          results.push(await network.integrations.transcribe(blob, blob.type));
+        }
+        return { transcript: results.map(part => part.transcript).join('\n'), source: 'ai',
+          ...(results.every(part => part.summary) ? { summary: results.map(part => part.summary).join('\n\n') } : {}) };
+      } finally {
+        for (const file of await readdir(folder)) await unlink(path.join(folder, file));
+        await rmdir(folder);
+      }
+    }
     const bytes = await readFile(attachment.path);
     return network.integrations.transcribe(new Blob([bytes], { type: attachment.type }), attachment.type);
   }
@@ -275,16 +303,22 @@ function requestHandler(data, media, network) {
       const snapshot = data.read();
       const record = snapshot.records.find(item => item.transcription?.status === 'queued');
       if (!record) return;
-      const { attachmentId } = record.transcription;
-      let transcript;
-      if (!record.voidedAt && !record.memo?.transcript && record.memo?.status !== 'confirmed'
-          && record.attachments.some(item => item.id === attachmentId)) {
-        try {
-          const attachment = media.get({ id: record.userId, deptId: record.deptId }, attachmentId, snapshot);
-          ({ transcript } = await transcribeAttachment(attachment));
-        } catch { /* Keep the saved audio available for manual retry. */ }
+      const parts = [];
+      if (!record.voidedAt && !record.memo?.transcript && record.memo?.status !== 'confirmed') {
+        for (const id of record.transcription.attachmentIds || [record.transcription.attachmentId]) {
+          if (transcriptionClosed) return;
+          let result;
+          try {
+            const attachment = media.get({ id: record.userId, deptId: record.deptId }, id, snapshot);
+            result = await transcribeAttachment(attachment);
+            if (!result.summary && !record.memo?.text && network.integrations.status().summarize?.configured) {
+              result.summary = (await network.integrations.summarize(record.topic, result.transcript)).text;
+            }
+          } catch { /* An unavailable service must not discard audio or an already returned transcript. */ }
+          parts.push(result);
+        }
       }
-      if (!transcriptionClosed) data.finishTranscription(record, transcript);
+      if (!transcriptionClosed) data.finishTranscription(record, parts);
     }
   }
   const uploads = createUploads({ directory: path.join(network.dataDirectory, 'uploads'), save(actor, meta, bytes) {
@@ -399,7 +433,7 @@ function requestHandler(data, media, network) {
       if (method === 'POST' && route === '/api/integrations/dingtalk/login') {
         checkLoginRate(request);
         const { code, state } = await readJson(request, 4096);
-        network.dingtalkAuth.consume(request.headers.cookie, state);
+        const returnRoute = network.dingtalkAuth.consume(request.headers.cookie, state);
         const identity = await network.integrations.dingtalkIdentity(code);
         const session = data.loginByDingtalk(identity.openId);
         if (!session) throw fault(403, '该钉钉账号尚未绑定本系统账号，请联系教务管理员。');
@@ -410,7 +444,7 @@ function requestHandler(data, media, network) {
         if (token) data.logout(token);
         setSession(response, session.token, network.secure);
         loginAttempts.delete(request.socket.remoteAddress);
-        return json(response, 200, { user: session.user, openId: identity.openId });
+        return json(response, 200, { user: session.user, openId: identity.openId, returnRoute });
       }
 
       if (route === '/api/session') {
@@ -443,7 +477,7 @@ function requestHandler(data, media, network) {
 
       // AI 纪要草稿：未配置模型时自动退回本地规则，前端无需分支。
       if (method === 'POST' && route === '/api/integrations/summarize') {
-        const { topic, transcript } = await readJson(request, 32 * 1024);
+        const { topic, transcript } = await readJson(request, 768 * 1024);
         const result = await network.integrations.summarize(topic, transcript);
         return json(response, 200, result);
       }
@@ -613,7 +647,11 @@ function requestHandler(data, media, network) {
           return json(response, 200, record);
         }
         if (method === 'PATCH') {
-          return json(response, 200, data.updateRecord(actor, id, await readJson(request), media.canonicalize));
+          const record = data.updateRecord(actor, id, await readJson(request), media.canonicalize,
+            { autoTranscribe: transcriptionConfigured });
+          json(response, 200, record);
+          if (record.transcription?.status === 'queued') scheduleTranscription();
+          return;
         }
       }
       const voidMatch = /^\/api\/records\/([^/]+)\/void$/.exec(route);
@@ -626,7 +664,7 @@ function requestHandler(data, media, network) {
       }
       const memoMatch = /^\/api\/records\/([^/]+)\/memo$/.exec(route);
       if (method === 'PATCH' && memoMatch) {
-        return json(response, 200, data.updateMemo(actor, decodeURIComponent(memoMatch[1]), await readJson(request)));
+        return json(response, 200, data.updateMemo(actor, decodeURIComponent(memoMatch[1]), await readJson(request, 1024 * 1024)));
       }
       if (method === 'POST' && route === '/api/attachments') {
         data.authorizeUpload(actor);
@@ -768,7 +806,7 @@ async function startServer({
   allowedUsers = process.env.WARD_ROUND_ALLOWED_USERS?.split(',').map(value => value.trim()).filter(Boolean),
   transcribeWithTindamate,
   integrations = createIntegrations({ clock: clock || (() => new Date()), transcribeWithTindamate }),
-  delivery = createDingtalkDelivery({ clock: clock || (() => new Date()), env: process.env }),
+  delivery = createDingtalkDelivery({ clock: clock || (() => new Date()), env: process.env, publicOrigin }),
   dingtalkAuth = createDingtalkAuth({ clock: clock || (() => new Date()) })
 } = {}) {
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error('无效的端口。');

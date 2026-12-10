@@ -31,6 +31,7 @@
   }
 
   function reminderDay(type, offsetDays) {
+    if (offsetDays === 'window-end') return '任务窗口最后一天';
     if (type === 'bedside') return weekdays[offsetDays];
     const activity = type === 'teaching' ? '查房' : '活动';
     if (offsetDays === 0) return activity + '当天';
@@ -130,9 +131,10 @@
 
     function setOffsets(value = 0) {
       offset.replaceChildren();
-      const values = type.value === 'bedside' ? [0, 1, 2, 3, 4, 5, 6] : [-7, -6, -5, -4, -3, -2, -1, 0, 1];
-      for (const number of values) offset.add(new Option(reminderDay(type.value, number), number));
-      offset.value = String(values.includes(Number(value)) ? Number(value) : 0);
+      const days = type.value === 'bedside' ? [0, 1, 2, 3, 4, 5, 6] : [-7, -6, -5, -4, -3, -2, -1, 0, 1];
+      const values = [...days, 'window-end'];
+      for (const day of values) offset.add(new Option(reminderDay(type.value, day), day));
+      offset.value = values.map(String).includes(String(value)) ? String(value) : '0';
     }
 
     function edit(rule) {
@@ -141,7 +143,7 @@
       department.value = rule?.deptId || '';
       at.value = rule?.at || '09:00';
       enabled.value = rule?.enabled === false ? 'false' : 'true';
-      setOffsets(rule?.offsetDays ?? 0);
+      setOffsets(rule?.atWindowEnd ? 'window-end' : rule?.offsetDays ?? 0);
       formTitle.textContent = rule ? '编辑提醒规则' : '新增提醒规则';
       reset.hidden = !rule;
       error.hidden = true;
@@ -176,7 +178,8 @@
       const body = {
         ...(editing ? { id: editing.id } : {}),
         type: type.value, deptId: department.value, at: at.value,
-        offsetDays: Number(offset.value), enabled: enabled.value === 'true'
+        offsetDays: offset.value === 'window-end' ? 0 : Number(offset.value),
+        atWindowEnd: offset.value === 'window-end', enabled: enabled.value === 'true'
       };
       perform(() => app.store.saveReminder(body), '提醒规则已保存，钉钉工作通知尚未接入。');
     };
@@ -190,7 +193,8 @@
       const details = element('div', 'rule-main');
       details.append(element('strong', '', (typeNames[rule.type] || '教学任务') + ' · '
         + (rule.deptId ? nameOf(state.departments, rule.deptId, '原科室') : '全部启用科室')));
-      details.append(element('p', 'muted', reminderDay(rule.type, rule.offsetDays) + ' ' + rule.at + ' · ' + (rule.enabled ? '已启用' : '已停用')));
+      details.append(element('p', 'muted', reminderDay(rule.type, rule.atWindowEnd ? 'window-end' : rule.offsetDays)
+        + ' ' + rule.at + ' · ' + (rule.enabled ? '已启用' : '已停用')));
       const buttons = element('div', 'rule-actions');
       const editButton = button('编辑', 'quiet');
       editButton.onclick = () => { edit(rule); form.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); };

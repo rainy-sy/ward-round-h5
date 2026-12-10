@@ -10,7 +10,8 @@
 .settings-heading .back-link { justify-self: start; margin: 0; padding-right: 2px; }
 .settings-tabs {
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
   background: var(--surface);
   border-block: 1px solid var(--line);
 }
@@ -156,8 +157,6 @@
 .admin-item-actions { display: flex; align-items: center; gap: 4px; }
 .admin-item-actions .btn { padding: 4px 8px; min-height: 35px; font-size: 13px; }
 .admin-item > [role="alert"] { grid-column: 1 / -1; }
-.admin-plan-hint { grid-column: 1 / -1; }
-.admin-goal-intro { padding-inline: 2px; }
 .admin-application { border-top: 1px solid #e3eaf3; padding-top: 15px; }
 .admin-application > .btn { justify-self: start; }
 .admin-roles { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; padding: 10px; border: 1px solid #e3eaf3; border-radius: 9px; margin: 0; }

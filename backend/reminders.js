@@ -76,6 +76,9 @@ function createReminders({
         enabled: fields.enabled === undefined ? existing?.enabled ?? true : fields.enabled
       };
       if (!RoundStore.types.includes(rule.type)) fail(400, '请选择有效的教学活动。');
+      const atWindowEnd = fields.atWindowEnd ?? existing?.atWindowEnd ?? false;
+      if (typeof atWindowEnd !== 'boolean') fail(400, '提醒日期模式无效。');
+      if (atWindowEnd) rule.atWindowEnd = true;
       if (typeof rule.enabled !== 'boolean') fail(400, '提醒启用状态格式不正确。');
       if (typeof rule.at !== 'string' || !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(rule.at)) {
         fail(400, '提醒时间须使用 00:00 至 23:59 的格式。');
@@ -93,10 +96,10 @@ function createReminders({
       }
       if (rule.enabled && state.reminderRules.some((item) => item.id !== rule.id && item.enabled
           && item.type === rule.type && item.deptId === rule.deptId
-          && item.at === rule.at && item.offsetDays === rule.offsetDays)) {
+          && item.at === rule.at && item.offsetDays === rule.offsetDays && Boolean(item.atWindowEnd) === atWindowEnd)) {
         fail(409, '相同的启用提醒规则已存在。');
       }
-      const changed = existing && ['type', 'deptId', 'at', 'offsetDays'].some((key) => existing[key] !== rule[key]);
+      const changed = existing && ['type', 'deptId', 'at', 'offsetDays', 'atWindowEnd'].some((key) => existing[key] !== rule[key]);
       if (existing) state.reminderRules[state.reminderRules.indexOf(existing)] = rule;
       else state.reminderRules.push(rule);
       if (!rule.enabled || changed) {
@@ -122,8 +125,11 @@ function createReminders({
   }
 
   function reminderDate(rule, task) {
+    if (rule.atWindowEnd) return validDate(task.endDate || task.date) ? task.endDate || task.date : null;
     const base = task.type === 'bedside' ? task.week : task.date;
-    return validDate(base) ? RoundStore.addDays(base, rule.offsetDays) : null;
+    if (!validDate(base)) return null;
+    const date = RoundStore.addDays(base, rule.offsetDays);
+    return task.weeklyTarget && date > task.endDate ? null : date;
   }
 
   function taskContext(state, task, timestamp) {
@@ -134,7 +140,7 @@ function createReminders({
     }
     if (!validDate(task.date) || (task.type === 'bedside' && !validDate(task.week))) return '任务日期无效';
     if (['done', 'late'].includes(statusStore.status(task, state, new Date(timestamp)))) return '任务已完成，取消待处理提醒';
-    const cutoff = task.type === 'bedside'
+    const cutoff = task.weeklyTarget ? RoundStore.taskTime(task).end : task.type === 'bedside'
       ? dateStart(RoundStore.addDays(task.week, 7))
       : dateStart(RoundStore.addDays(task.date, 2));
     if (timestamp < cutoff) return '';
@@ -270,7 +276,7 @@ function createReminders({
           const message = `${departments.get(job.deptId) || '本科室'}有一项${type}任务${title}（计划日期 ${task.date}）。请在医院教学查房系统查看待办。`;
           Object.assign(job, { status: 'sending', channelStatus: 'sending', attemptId: randomUUID(),
             attemptedAt: new Date(timestamp).toISOString(), attempts: (job.attempts || 0) + 1, reason: '' });
-          jobs.push({ id: job.id, attemptId: job.attemptId, recipient, message });
+          jobs.push({ id: job.id, attemptId: job.attemptId, recipient, message, wardTaskId: task.id });
           changed = true;
         }
       }

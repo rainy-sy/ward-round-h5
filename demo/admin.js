@@ -57,32 +57,6 @@
     ], 'true');
   }
 
-  function availableOptions(items, selectedId) {
-    return items.filter(item => item.active !== false || item.id === selectedId).map(item => ({
-      id: item.id,
-      name: item.name + (item.active === false ? '（已停用）' : '')
-    }));
-  }
-
-  function setOptions(control, items, selectedId, placeholder) {
-    control.replaceChildren(new Option(placeholder, ''));
-    for (const item of availableOptions(items, selectedId)) control.add(new Option(item.name, item.id));
-    control.value = selectedId || '';
-  }
-
-  function displayName(items, id) {
-    return items.find(item => item.id === id)?.name || '未找到对应资料';
-  }
-
-  function dateRange(state) {
-    const now = state.asOf ? new Date(state.asOf) : new Date();
-    const parts = Object.fromEntries(new Intl.DateTimeFormat('en-CA', {
-      timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit'
-    }).formatToParts(now).map(part => [part.type, part.value]));
-    const end = new Date(Date.UTC(Number(parts.year), Number(parts.month), 0)).getUTCDate();
-    return { from: parts.year + '-' + parts.month + '-01', to: parts.year + '-' + parts.month + '-' + end };
-  }
-
   function render(host, settingsSection, params, app) {
     let disposed = false;
     let writing = false;
@@ -93,20 +67,11 @@
       root.append(element('p', 'empty', '管理配置需要教务管理员权限。'));
       return () => { disposed = true; };
     }
-    const goals = settingsSection === 'goals';
-    if (!app.remote && (!goals || !app.store.saveActivityPlan)) {
-      const title = goals ? '活动目标' : '业务资料与应用配置';
-      const note = element('section', 'card stack');
-      note.append(element('h2', '', title), element('p', 'muted', '启动共享服务后可管理' + title + '。'));
-      root.append(note);
-      return () => { disposed = true; };
-    }
+    if (!app.remote) return () => { disposed = true; };
 
     const state = app.state();
     const departments = state.departments || [];
-    const teachers = state.teachers || [];
     const activityTypes = state.activityTypes || [];
-    const plans = state.activityPlans || [];
 
     function alive() {
       return !disposed && app.isCurrent();
@@ -139,10 +104,10 @@
     function section(title, count, key) {
       const details = element('details', 'card admin-section');
       // 每个区块归属到「一级分区 + 二级面板」，切页时只显示属于当前页的区块。
-      const sectionByKey = { departments: 'departments', teachers: 'teachers',
-        activityTypes: 'activity', activityPlans: 'goals',
+      const sectionByKey = { departments: 'basics', activityTypes: 'basics',
         applications: 'system', integrations: 'system' };
-      const panelByKey = { applications: 'apps', integrations: 'apps' };
+      const panelByKey = { departments: 'departments', activityTypes: 'activity',
+        applications: 'apps', integrations: 'apps' };
       const owned = sectionByKey[key] === settingsSection
         && (!panelByKey[key] || panelByKey[key] === params?.panel);
       details.dataset.adminSection = key;
@@ -260,52 +225,6 @@
       }
       emptyList(list, '暂无' + title.replace('管理', '') + '。');
       reset();
-      const requested = key === 'activityPlans' && items.find(item => item.id === params?.goalId);
-      if (requested) edit(requested);
-    }
-
-    if (goals) {
-      root.append(element('p', 'muted admin-goal-intro',
-        '按科室、业务和日期累计有效记录，自主上报与任务上报均可计入目标。'));
-      editorSection('活动目标', plans, 'activityPlans', fields => {
-        const department = select('deptId', availableOptions(departments), '', '请选择科室');
-        const type = select('activityTypeId', availableOptions(activityTypes), '', '请选择活动类型');
-        const business = select('type', RoundStore.types.map(id => ({ id, name: app.label(id) })), 'other');
-        const from = input('from', 'date');
-        const to = input('to', 'date');
-        const target = input('target', 'number');
-        target.min = '0';
-        target.max = '100000';
-        target.step = '1';
-        const activityField = field('活动类型', type);
-        const toggleActivity = () => { activityField.hidden = type.disabled = business.value !== 'other'; };
-        business.onchange = toggleActivity;
-        fields.append(field('科室', department), field('教学业务', business), activityField, field('开始日期', from),
-          field('结束日期', to), field('目标次数', target));
-        const hint = element('p', 'muted admin-plan-hint', '目标填 0 表示本期无次数要求。统计包含起止日期当天。');
-        fields.append(hint);
-        from.onchange = () => { to.min = from.value; };
-        return {
-          fill(item) {
-            const range = dateRange(state);
-            setOptions(department, departments, item?.deptId, '请选择科室');
-            setOptions(type, activityTypes, item?.activityTypeId, '请选择活动类型');
-            business.value = item?.type || 'other';
-            toggleActivity();
-            from.value = item?.from || range.from;
-            to.value = item?.to || range.to;
-            to.min = from.value;
-            target.value = item?.target ?? '';
-          },
-          value: () => ({ type: business.value, deptId: department.value, activityTypeId: type.disabled ? null : type.value, from: from.value, to: to.value, target: Number(target.value) }),
-          existing: item => ({ type: item.type, deptId: item.deptId, activityTypeId: item.activityTypeId, from: item.from, to: item.to, target: item.target }),
-          title: item => displayName(departments, item.deptId) + ' · ' + ((item.type || 'other') === 'other'
-            ? displayName(activityTypes, item.activityTypeId) : app.label(item.type)),
-          description: item => item.from + ' 至 ' + item.to + ' · ' + (Number(item.target) === 0 ? '本期无要求' : '目标 ' + item.target + ' 次')
-        };
-      }, value => app.store.saveActivityPlan(value));
-      settleSections();
-      return () => { disposed = true; };
     }
 
     editorSection('科室', departments, 'departments', fields => {
@@ -318,28 +237,6 @@
         title: item => item.name
       };
     }, value => app.store.saveDepartment(value));
-
-    // 教师名录已改为账号的派生视图：新增/改名/调科/停用统一在「系统 › 账号」完成，
-    // 这里只展示结果，避免两个入口各自写入导致名单再次分叉。
-    const teacherPanel = section('教师名录', teachers.length + ' 人', 'teachers');
-    teacherPanel.body.append(element('p', 'muted',
-      '教师名单由「系统 › 账号」里的科室人员账号自动生成，新增、调科、停用都在账号里完成。'));
-    const account = button('去账号管理');
-    account.onclick = () => app.go('settings', { section: 'system', panel: 'accounts' });
-    teacherPanel.body.append(account);
-    if (!teachers.length) {
-      teacherPanel.body.append(element('p', 'empty', '暂无带教教师，请先在账号管理里新增科室人员账号。'));
-    }
-    for (const teacher of teachers) {
-      const row = element('div', 'admin-item');
-      const main = element('div', 'admin-item-main');
-      const title = element('div', 'admin-item-title');
-      title.append(element('strong', '', teacher.name));
-      title.append(element('span', 'pill ' + (teacher.active === false ? 'gray' : 'green'), teacher.active === false ? '已停用' : '已启用'));
-      main.append(title, element('p', 'muted', displayName(departments, teacher.deptId)));
-      row.append(main);
-      teacherPanel.body.append(row);
-    }
 
     editorSection('活动类型', activityTypes, 'activityTypes', fields => {
       const name = input('name');

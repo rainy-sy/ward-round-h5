@@ -9,6 +9,21 @@ const { spawnSync } = require('node:child_process');
 
 const megabyte = 1024 * 1024;
 const idPattern = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
+
+// 未显式配置环境变量时，自动探测常见安装位置，避免部署机/测试机因 PATH 未包含工具而 503。
+function detectTool(name, candidates) {
+  return candidates.find(candidate => existsSync(candidate)) || name;
+}
+const ffmpegCandidates = [
+  'C:/ffmpeg/bin/ffmpeg.exe', 'C:/Program Files/ffmpeg/bin/ffmpeg.exe',
+  'D:/ffmpeg/bin/ffmpeg.exe', 'D:/LenovoSoftstore/Install/EVluping/ffmpeg.exe',
+  '/usr/bin/ffmpeg', '/usr/local/bin/ffmpeg'
+];
+const ffprobeCandidates = [
+  'C:/ffmpeg/bin/ffprobe.exe', 'C:/Program Files/ffmpeg/bin/ffprobe.exe',
+  'D:/ffmpeg/bin/ffprobe.exe', 'D:/LenovoSoftstore/Install/EVluping/ffprobe.exe',
+  '/usr/bin/ffprobe', '/usr/local/bin/ffprobe'
+];
 const aliases = {
   'image/jpg': 'image/jpeg',
   'image/x-png': 'image/png',
@@ -134,8 +149,8 @@ function createMedia(db, options = {}) {
     || (dbFile ? path.join(path.dirname(dbFile), 'attachments') : mkdtempSync(path.join(tmpdir(), 'ward-round-media-')));
   mkdirSync(configuredDirectory, { recursive: true });
   const directory = realpathSync(configuredDirectory);
-  const probe = options.ffprobePath ?? process.env.WARD_ROUND_FFPROBE ?? 'ffprobe';
-  const encoder = options.ffmpegPath ?? process.env.WARD_ROUND_FFMPEG ?? 'ffmpeg';
+  const probe = options.ffprobePath ?? process.env.WARD_ROUND_FFPROBE ?? detectTool('ffprobe', ffprobeCandidates);
+  const encoder = options.ffmpegPath ?? process.env.WARD_ROUND_FFMPEG ?? detectTool('ffmpeg', ffmpegCandidates);
   const font = options.watermarkFont ?? process.env.WARD_ROUND_WATERMARK_FONT
     ?? 'C:/Windows/Fonts/msyh.ttc';
 

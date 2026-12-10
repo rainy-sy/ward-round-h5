@@ -192,19 +192,15 @@ function summaryRows(options, records, instant, includeTemporary) {
         task.type === activity && task.deptId === department.id
         && task.active !== false && !task.cancelledAt
         && (!activityTypeId || task.activityTypeId === activityTypeId)
-        && withinRange(activity === 'bedside' ? task.week : task.date))
+        && withinRange(RoundStore.taskStatisticsDate(task)))
         .map(task => ({ ...task, status: taskStore.status(task, state) })) : [];
       const singles = temporaryMetrics ? taskScope.filter(task => task.source === 'temporary') : [];
       const tasks = temporaryMetrics ? taskScope.filter(task => task.source === 'recurring') : taskScope;
       const scheduledMetrics = !teacherId && (scheduled.has(activity) || tasks.length > 0);
       const done = task => task.status === 'done' || task.status === 'late';
-      const ended = scheduledMetrics ? tasks.filter(task => {
-        const cutoff = RoundStore.addDays(activity === 'bedside' ? task.week : task.date,
-          activity === 'bedside' ? 7 : activity === 'teaching' ? 2 : 1);
-        return Date.parse(cutoff + 'T00:00:00+08:00') <= timestamp;
-      }) : [];
+      const ended = scheduledMetrics ? tasks.filter(task => RoundStore.taskTime(task).end <= timestamp) : [];
       const plans = goalMetrics ? (state.activityPlans || []).filter(plan =>
-        plan.active !== false && plan.deptId === department.id && validDate(plan.from) && validDate(plan.to)
+        RoundStore.countsInPlanStatistics(plan) && plan.deptId === department.id && validDate(plan.from) && validDate(plan.to)
         && (plan.type || 'other') === activity
         && (!from || plan.from >= from) && (!to || plan.to <= to)
         && (!activityTypeId || plan.activityTypeId === activityTypeId)) : [];
@@ -221,6 +217,7 @@ function summaryRows(options, records, instant, includeTemporary) {
         fullRate: tasks.length ? tasks.filter(done).length / tasks.length : -1,
         expiredRate: ended.length ? ended.filter(done).length / ended.length : -1,
         planTarget, planDone, planRate: planTarget ? planDone / planTarget : -1,
+        weekly: RoundStore.weeklyTaskProgress(tasks, state, timestamp),
       };
       const taskValues = scheduledMetrics
         ? [row.total, row.done, row.wait, row.missed, rate(row.done, row.total),
@@ -258,14 +255,15 @@ function summaryRows(options, records, instant, includeTemporary) {
       : first[sort] - second[sort];
     return options.dir === 'asc' ? difference : -difference;
   });
+  const hasWeekly = scoped.some(row => row.weekly.target);
   return [
     ['科室', '教学活动', '有效记录次数', '开始日期', '结束日期', '教师筛选', '活动类型筛选', '统计时点',
       '应做任务数', '完成任务数（含补报）', '等待任务数', '逾期未完成任务数', '整周期完成进度',
       '已到期应做任务数', '已到期完成任务数', '已到期任务完成率', '活动计划次数', '计划内完成次数', '活动计划达成率',
       '参与教师数', '科室占比', ...(includeTemporary ? [
         '临时任务总数', '临时任务完成数（含补报）', '临时任务待完成数', '临时任务逾期未完成数', '临时任务补报完成数',
-      ] : []), '正常完成任务数', '补报完成任务数'],
-    ...scoped.map(row => row.cells),
+      ] : []), '正常完成任务数', '补报完成任务数', ...(hasWeekly ? ['每周目标次数合计', '每周完成次数合计'] : [])],
+    ...scoped.map(row => hasWeekly ? [...row.cells, row.weekly.target || '', row.weekly.target ? row.weekly.completed : ''] : row.cells),
   ];
 }
 
@@ -279,15 +277,16 @@ function buildWorkbook(options) {
   const summaryWidths = [20, 22, 18, 15, 15, 20, 24, 34, 18, 24, 18, 24, 22, 22, 22, 24, 20, 22, 22, 18, 18];
   if (includeTemporary) summaryWidths.push(18, 28, 22, 26, 24);
   summaryWidths.push(23, 23);
+  if (summary[0].length > summaryWidths.length) summaryWidths.push(22, 22);
   const detail = [['记录编号', '活动日期', '科室', '带教教师', '教学活动', '活动类型', '主题', '参与人员',
-    '上报人', '提交时间', '活动说明', '纪要状态', '原始转写', '纪要正文', '附件数', '计划任务编号']];
+    '上报人', '提交时间', '活动说明', '纪要状态', '原始转写', '纪要正文', '附件数', '计划任务编号', '计划查房日', '单独登记的实际查房日']];
   for (const record of records) {
     detail.push([record.id, record.date, named(state.departments, record.deptId), RoundStore.recordTeacherName(state, record) || record.teacherId || '',
       labels[record.type], record.type === 'other' ? named(state.activityTypes, record.activityTypeId) : '',
       record.topic, Array.isArray(record.participants) ? record.participants.join('、') : record.participants,
       RoundStore.recordReporterName(state, record) || record.userId, chinaTime(record.submittedAt), record.notes,
       ({ draft: '草稿', confirmed: '已确认' })[record.memo?.status] || '未填写',
-      record.memo?.transcript, record.memo?.text, record.attachments?.length || 0, record.taskId]);
+      record.memo?.transcript, record.memo?.text, record.attachments?.length || 0, record.taskId, record.plannedDate || '', record.plannedDate ? record.date : '']);
   }
   const xmlHead = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>';
   return zip([
@@ -337,6 +336,7 @@ function recordFacts(source, state) {
     ['参与人员', Array.isArray(source.participants) ? source.participants.join('、') : source.participants],
   ];
   if (source.type === 'other') facts.push(['活动类型', named(state.activityTypes, source.activityTypeId)]);
+  if (source.plannedDate) facts.splice(2, 1, ['计划查房日', source.plannedDate], ['实际查房日', source.date]);
   return facts;
 }
 

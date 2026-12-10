@@ -38,6 +38,7 @@ function fixture() {
     return clone(user);
   };
   const context = {
+    clock: () => new Date('2026-11-01T12:00:00+08:00'),
     read,
     write: (next) => { state = clone(next); },
     userFor,

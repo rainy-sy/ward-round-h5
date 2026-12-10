@@ -59,7 +59,7 @@
     const unit = taskTrend ? '项' : '次';
     const allowedDepartments = new Set(state.departments.map(item => item.id));
     const data = taskTrend ? tasks.filter(task => {
-      const date = bedside ? task.week : task.date;
+      const date = bedside && !task.weeklyTarget ? task.week : task.date;
       return validDate(date) && date >= from && date <= to;
     }) : state.records.filter(record => !record.voidedAt && allowedDepartments.has(record.deptId)
       && types.has(record.type) && validDate(record.date) && record.date >= from && record.date <= to
@@ -73,7 +73,8 @@
     }
     const step = weekly ? 7 : 1;
     const firstWeek = weekly ? weekStart(from) : from;
-    const start = bedside && firstWeek < from ? addDays(firstWeek, 7) : firstWeek;
+    const containsFirstWeek = bedside && data.some(task => task.weeklyTarget && weekStart(task.date) === firstWeek);
+    const start = bedside && firstWeek < from && !containsFirstWeek ? addDays(firstWeek, 7) : firstWeek;
     const buckets = [];
     for (let date = start; date <= to; date = addDays(date, step)) {
       const firstDate = !bedside && date < from ? from : date;

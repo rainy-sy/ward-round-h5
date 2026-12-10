@@ -114,7 +114,8 @@
     const anchor = dateStart(weekStart(rule.startDate));
     const ordinal = frequency === 'monthly' ? monthlyOrdinal(rule) : 0;
     const dates = [];
-    for (let date = firstWeekday(start, rule.weekday); date <= to && (!rule.generateUntil || date < rule.generateUntil); date = addDays(date, 7)) {
+    for (let date = firstWeekday(start, rule.weekday); date <= to && (!rule.endDate || date <= rule.endDate)
+      && (!rule.generateUntil || date < rule.generateUntil); date = addDays(date, 7)) {
       if (frequency === 'biweekly' && (dateStart(weekStart(date)) - anchor) % (dayMilliseconds * 14) !== 0) continue;
       if (frequency === 'monthly' && Math.ceil(Number(date.slice(-2)) / 7) !== ordinal) continue;
       dates.push(date);
@@ -127,7 +128,11 @@
       && plan.active !== false && plan.target > 0 && plan.from <= date && date <= plan.to);
   }
 
-  function buildActivityPlan(state, existing, fields, id) {
+  function countsInPlanStatistics(plan) {
+    return plan.active !== false || plan.retiredAfterEnd === true;
+  }
+
+  function buildActivityPlan(state, existing, fields, id, instant = new Date(), actorId) {
     const type = fields.type === undefined ? existing?.type || 'other' : fields.type;
     assert(types.includes(type), '请选择有效的教学业务。');
     const plan = {
@@ -140,21 +145,37 @@
       active: fields.active === undefined ? existing?.active ?? true : fields.active
     };
     assert(typeof plan.active === 'boolean', '启用状态须为布尔值。');
+    const closed = existing && existing.to < today(instant);
+    if (closed) {
+      assert(plan.from === existing.from && plan.to === existing.to && plan.deptId === existing.deptId
+        && plan.type === (existing.type || 'other') && plan.activityTypeId === (existing.activityTypeId ?? null),
+      '该目标已结算。调整后续日期、活动或科室请新建下一期目标。', 409, 'PLAN_PERIOD_CLOSED');
+      assert(existing.active !== false || !plan.active, '已结束的停用目标不能重新启用。', 409, 'PLAN_PERIOD_CLOSED');
+      if (existing.active !== false && !plan.active) plan.retiredAfterEnd = true;
+      if (plan.target !== existing.target) {
+        const reason = typeof fields.correctionReason === 'string' ? fields.correctionReason.trim() : '';
+        assert(countsInPlanStatistics(existing) && reason && reason.length <= 500,
+          '更正已结算目标须填写 1 至 500 字原因。', 409, 'PLAN_CORRECTION_REQUIRED');
+        plan.corrections = [...(existing.corrections || []), {
+          at: new Date(instant).toISOString(), actorId, fromTarget: existing.target, toTarget: plan.target, reason
+        }];
+      }
+    }
     const department = state.departments.find(item => item.id === plan.deptId);
     assert(department, '请选择有效科室。');
-    assert(!plan.active || department.active !== false, '该科室已停用，请先启用科室。');
+    assert(closed || !plan.active || department.active !== false, '该科室已停用，请先启用科室。');
     if (type === 'other') {
       const activity = state.activityTypes.find(item => item.id === plan.activityTypeId);
       assert(activity, '请选择有效的活动类型。');
-      assert(!plan.active || activity.active !== false, '该活动类型已停用，请先启用活动类型。');
+      assert(closed || !plan.active || activity.active !== false, '该活动类型已停用，请先启用活动类型。');
     }
     assert(validDate(plan.from) && validDate(plan.to) && plan.from <= plan.to
       && dateStart(plan.to) - dateStart(plan.from) < 366 * dayMilliseconds, '活动计划须为有效日期范围，含首尾最多 366 天。');
     assert(Number.isSafeInteger(plan.target) && plan.target >= 0 && plan.target <= 100000, '计划次数须为 0–100000 的整数。');
-    assert(!plan.active || !(state.activityPlans || []).some(item => item.id !== plan.id && item.active !== false
+    assert(!countsInPlanStatistics(plan) || !(state.activityPlans || []).some(item => item.id !== plan.id && countsInPlanStatistics(item)
       && item.deptId === plan.deptId && (item.type || 'other') === type && (item.activityTypeId ?? null) === plan.activityTypeId
       && item.from <= plan.to && item.to >= plan.from),
-    '该科室与活动类型已有重叠的启用计划，请调整日期范围。', 409, 'ACTIVITY_PLAN_OVERLAP');
+    '该科室与活动类型已有重叠的启用或已结算目标，请调整日期范围。', 409, 'ACTIVITY_PLAN_OVERLAP');
     return plan;
   }
 
@@ -166,10 +187,20 @@
     return typeof value === 'string' ? value.trim() : '';
   }
 
+  function possibleDuplicate(state, input, activityDate = input.performedDate || input.date) {
+    const title = asText(input.topic).replace(/\s+/g, '').toLocaleLowerCase();
+    if (!title) return null;
+    return (state.records || []).find(record => !record.voidedAt
+      && record.type === input.type && record.deptId === input.deptId && record.date === activityDate
+      && record.teacherId === input.teacherId && (record.activityTypeId || null) === (input.activityTypeId || null)
+      && asText(record.topic).replace(/\s+/g, '').toLocaleLowerCase() === title) || null;
+  }
+
+  const memoLimits = { transcript: 120000, text: 30000 };
   function memoFields(input, { previous, draftOnly = false } = {}) {
     assert(input && typeof input === 'object' && !Array.isArray(input), '纪要格式不正确。');
     const { transcript = previous?.transcript ?? '', text = previous?.text ?? '', status } = input;
-    assert(typeof transcript === 'string' && typeof text === 'string' && transcript.length <= 8000 && text.length <= 10000,
+    assert(typeof transcript === 'string' && typeof text === 'string' && transcript.length <= memoLimits.transcript && text.length <= memoLimits.text,
       '纪要文字格式不正确或超过长度限制。');
     assert(status === 'draft' || (!draftOnly && status === 'confirmed'), '请选择有效的纪要状态。');
     assert(status !== 'confirmed' || text.trim(), '请填写纪要正文再确认。');
@@ -188,6 +219,10 @@
 
   function taskTime(task) {
     const start = dateStart(task.startDate || task.date);
+    if (task.weeklyTarget) {
+      const normalEnd = dateStart(addDays(task.endDate, 1));
+      return { start, normalEnd, end: normalEnd + dayMilliseconds };
+    }
     const normalEnd = task.type === 'bedside'
       ? dateStart(addDays(task.week, 7))
       : dateStart(addDays(task.date, 1));
@@ -195,14 +230,43 @@
     return { start, normalEnd, end };
   }
 
+  function recordBelongsToTask(task, record) {
+    if (record.voidedAt) return false;
+    if (task.weeklyTarget) return record.taskId === task.id && record.date >= task.startDate && record.date <= task.endDate
+      && Date.parse(record.submittedAt) < taskTime(task).end;
+    return record.taskId === task.id || (task.type === 'bedside' && record.type === task.type && record.deptId === task.deptId
+      && (record.week || weekStart(record.date)) === task.week);
+  }
+
+  function taskProgress(task, state, timestamp = Infinity) {
+    const records = state.records.filter(record => recordBelongsToTask(task, record) && Date.parse(record.submittedAt) <= timestamp);
+    return { target: task.weeklyTarget || 1, completed: records.length };
+  }
+
+  function taskStatisticsDate(task) {
+    return task.type === 'bedside' && !task.weeklyTarget ? task.week : task.date;
+  }
+
+  function weeklyTaskProgress(tasks, state, timestamp = Infinity) {
+    return tasks.filter(task => task.weeklyTarget).reduce((total, task) => {
+      const progress = taskProgress(task, state, timestamp);
+      total.target += progress.target;
+      total.completed += Math.min(progress.target, progress.completed);
+      return total;
+    }, { target: 0, completed: 0 });
+  }
+
   function getTaskStatus(task, state, timestamp) {
     if (task.cancelledAt) return 'cancelled';
-    const record = state.records.find((item) => (
-      (item.taskId === task.id || (
-        task.type === 'bedside' && item.type === 'bedside' && item.deptId === task.deptId
-        && (item.week || weekStart(item.date)) === task.week
-      )) && !item.voidedAt && Date.parse(item.submittedAt) <= timestamp
-    ));
+    if (task.weeklyTarget) {
+      const progress = taskProgress(task, state, timestamp);
+      if (progress.completed >= progress.target) {
+        const onTime = taskProgress(task, state, Math.min(timestamp, taskTime(task).normalEnd - 1));
+        return onTime.completed >= onTime.target ? 'done' : 'late';
+      }
+    }
+    const record = !task.weeklyTarget && state.records.find(item =>
+      recordBelongsToTask(task, item) && Date.parse(item.submittedAt) <= timestamp);
     if (record) return record.completion;
 
     const { start, normalEnd, end } = taskTime(task);
@@ -212,6 +276,7 @@
   }
 
   function belongsToRange(task, from, to) {
+    if (task.weeklyTarget) return task.startDate <= to && task.endDate >= from;
     return task.type === 'bedside'
       ? task.week <= to && task.endDate >= from
       : task.date >= from && task.date <= to;
@@ -227,10 +292,22 @@
 
   function preserveRulePeriod(rule, history, date) {
     if (!rule?.active) return;
-    const generateUntil = ruleChangeDate(rule.type, date);
+    const generateUntil = rule.weeklyTarget ? addDays(weekStart(date), 7) : ruleChangeDate(rule.type, date);
     if (ruleGenerationStart(rule) >= generateUntil) return;
-    const { id, type, deptId, weekday, startDate, generateFrom, frequency, activityTypeId, title } = rule;
-    history.push({ id, type, deptId, weekday, startDate, generateFrom, frequency, activityTypeId, title, generateUntil });
+    const { history: previous, ...version } = rule;
+    history.push({ ...version, generateUntil });
+  }
+
+  function weeklyWindows(rule, from, to) {
+    const effective = ruleGenerationStart(rule);
+    const windows = [];
+    for (let week = weekStart(from); week <= to && week <= rule.endDate; week = addDays(week, 7)) {
+      if (rule.generateUntil && week >= rule.generateUntil) break;
+      const startDate = [addDays(week, rule.windowStart - 1), effective].sort().at(-1);
+      const endDate = [addDays(week, rule.windowEnd - 1), rule.endDate].sort()[0];
+      if (startDate <= endDate && endDate >= from && startDate <= to) windows.push({ week, startDate, endDate });
+    }
+    return windows;
   }
 
   function makeTasks(state, from, to) {
@@ -238,6 +315,17 @@
     // A newly backdated rule must not replace the original task for an already closed period.
     const historical = state.rules.flatMap(rule => rule.history || []);
     for (const rule of [...historical, ...state.rules.filter(item => item.active)]) {
+      if (rule.weeklyTarget) {
+        for (const { week, startDate, endDate } of weeklyWindows(rule, from, to)) {
+          const id = taskIdFor('weekly:' + rule.type + ':' + (rule.activityTypeId || ''), rule.deptId, week);
+          if (taskIds.has(id)) continue;
+          taskIds.add(id);
+          state.tasks.push({ id, ruleId: rule.id, type: rule.type, deptId: rule.deptId, date: startDate,
+            week, startDate, endDate, weeklyTarget: rule.weeklyTarget, source: 'recurring',
+            ...(rule.activityTypeId ? { activityTypeId: rule.activityTypeId, title: rule.title } : {}) });
+        }
+        continue;
+      }
       const isBedside = rule.type === 'bedside';
       const rangeStart = isBedside ? weekStart(from) : from;
       const rangeEnd = isBedside ? addDays(weekStart(to), 6) : to;
@@ -417,15 +505,33 @@
       const activity = input.type === 'other' && state.activityTypes.find(item => item.id === activityTypeId && item.active !== false);
       assert(input.type !== 'other' || activity, '请选择启用的活动类型。');
       assert(state.departments.some(({ id }) => id === input.deptId), '请选择有效科室。');
-      assert(String(input.weekday).match(/^[0-6]$/), '请选择有效的星期。');
       assert(validDate(input.startDate), '请选择有效的生效日期。');
-      const dayOfWeek = Number(input.weekday);
+      const endDate = input.endDate === undefined ? existing?.endDate : input.endDate;
+      const weeklyTarget = input.weeklyTarget === undefined ? existing?.weeklyTarget : input.weeklyTarget;
+      const windowStart = input.windowStart ?? existing?.windowStart;
+      const windowEnd = input.windowEnd ?? existing?.windowEnd;
+      assert(!endDate || (validDate(endDate) && endDate >= input.startDate), '规则结束日期不能早于生效日期。');
+      if (weeklyTarget !== undefined) {
+        assert(Number.isSafeInteger(weeklyTarget) && weeklyTarget > 0 && weeklyTarget <= 100000, '请填写有效的每周目标次数。');
+        assert(endDate && [windowStart, windowEnd].every(day => Number.isInteger(day) && day >= 1 && day <= 7)
+          && windowStart <= windowEnd, '请选择每周窗口（周一至周日，同一周内）和规则结束日期。');
+        const firstWeek = weekStart(input.startDate);
+        const firstDay = addDays(firstWeek, windowStart - 1);
+        const lastDay = addDays(firstWeek, windowEnd - 1);
+        assert((input.startDate <= lastDay ? firstDay : addDays(firstDay, 7)) <= endDate,
+          '规则起止日期内没有可执行的每周窗口。');
+      } else {
+        assert(/^[0-6]$/.test(String(input.weekday)), '请选择有效的星期。');
+      }
+      const dayOfWeek = weeklyTarget ? windowStart % 7 : Number(input.weekday);
       const anchor = dateStart(weekStart(input.startDate));
       const candidate = { frequency, weekday: dayOfWeek, startDate: input.startDate };
       const duplicate = state.rules.some((rule) => (
         rule.active && rule.id !== input.id && rule.type === input.type && rule.deptId === input.deptId &&
         (rule.activityTypeId ?? undefined) === activityTypeId &&
-        (input.type === 'bedside' || (rule.weekday === dayOfWeek && ruleFrequency(rule) === frequency
+        weekStart(rule.startDate) <= (endDate ? weekStart(endDate) : '9999-12-31') &&
+        weekStart(input.startDate) <= (rule.endDate ? weekStart(rule.endDate) : '9999-12-31') &&
+        (rule.weeklyTarget || weeklyTarget || input.type === 'bedside' || (rule.weekday === dayOfWeek && ruleFrequency(rule) === frequency
           && (frequency !== 'biweekly' || (dateStart(weekStart(rule.startDate)) - anchor) % (dayMilliseconds * 14) === 0)
           && (frequency !== 'monthly' || monthlyOrdinal(rule) === monthlyOrdinal(candidate))))
       ));
@@ -437,11 +543,13 @@
         weekday: dayOfWeek,
         startDate: input.startDate,
         active: true,
+        ...(endDate ? { endDate } : {}),
+        ...(weeklyTarget ? { weeklyTarget, windowStart, windowEnd } : {}),
         ...(frequency !== ruleFrequency({ type: input.type }) ? { frequency } : {}),
         ...(activity ? { activityTypeId, title: activity.name } : {})
       };
       if (existing) {
-        rule.generateFrom = ruleChangeDate(input.type, date);
+        rule.generateFrom = weeklyTarget ? addDays(weekStart(date), 7) : ruleChangeDate(input.type, date);
         const history = existing.history || [];
         preserveRulePeriod(existing, history, date);
         if (history.length) rule.history = history;
@@ -517,9 +625,15 @@
         const task = state.tasks.find((item) => item.id === input.taskId);
         assert(task && task.deptId === input.deptId && task.type === input.type, '任务与业务类型或科室不匹配。');
         const status = getTaskStatus(task, state, now);
-        assert(status !== 'done' && status !== 'late', '这项任务已经上报。', 409, 'TASK_ALREADY_REPORTED');
+        assert(task.weeklyTarget || (status !== 'done' && status !== 'late'), '这项任务已经上报。', 409, 'TASK_ALREADY_REPORTED');
         assert(status !== 'waiting', '该任务尚未开始。', 409, 'TASK_NOT_STARTED');
         assert(task.active !== false && status !== 'cancelled', '该任务已取消，无法上报。', 409, 'TASK_CANCELLED');
+        if (task.weeklyTarget) {
+          assert(now < taskTime(task).end, '本周任务上报期限已结束。', 409, 'TASK_EXPIRED');
+          assert(activityDate >= task.startDate && activityDate <= task.endDate, '活动日期须在该任务规定的日期范围内。');
+          assert(task.type !== 'other' || input.activityTypeId === task.activityTypeId, '活动类型须与任务一致。');
+          return task;
+        }
         if (directReportTypes.includes(task.type)) {
           assert(activityDate === task.date, '活动日期须与任务日期一致。');
           assert(task.type !== 'other' || input.activityTypeId === task.activityTypeId, '活动类型须与任务一致。');
@@ -539,7 +653,8 @@
         assert(input.unscheduled === true, '教学查房须从查房任务进入上报；当天无排班时请使用“无排班新建”。', 409, 'TASK_REQUIRED');
         makeTasks(state, activityDate, activityDate);
         const scheduled = state.tasks.some((item) => item.type === 'teaching' && item.deptId === input.deptId
-          && item.date === activityDate && item.active !== false && !item.cancelledAt);
+          && (item.weeklyTarget ? item.startDate <= activityDate && activityDate <= item.endDate : item.date === activityDate)
+          && item.active !== false && !item.cancelledAt);
         assert(!scheduled, '当天已有本科室教学查房排班，请从任务进入上报。', 409, 'SCHEDULED_TASK_EXISTS');
       }
       if (input.type === 'bedside') {
@@ -550,7 +665,7 @@
         ));
         if (!task && canReportBedsideGoal(state, input.deptId, activityDate)) return null;
         assert(week === weekStart(today(now)), '床头带教只能补充本周的活动记录。');
-        assert(task && getTaskStatus(task, state, now) === 'done', '请先完成本周的床头带教任务。', 409, 'WEEKLY_TASK_REQUIRED');
+        assert(task && !task.weeklyTarget && getTaskStatus(task, state, now) === 'done', '请先完成本周的床头带教任务。', 409, 'WEEKLY_TASK_REQUIRED');
       }
       return null;
     }
@@ -575,9 +690,20 @@
         }
       }
 
-      const activityDate = input.date;
+      const activityDate = input.performedDate ?? input.date;
       assert(validDate(activityDate) && activityDate <= today(now), '请选择有效的活动日期，日期不能晚于今天。');
-      const task = recordTask(state, input, now, activityDate, options);
+      const duplicate = possibleDuplicate(state, input, activityDate);
+      if (duplicate) {
+        assert(input.confirmDistinct === true && asText(input.distinctReason).length > 0
+          && asText(input.distinctReason).length <= 200,
+        '发现同科室、同日期、同教师、同主题的记录。请补充已有记录，或说明两场活动的区别后另行提交。',
+        409, 'POSSIBLE_DUPLICATE');
+      }
+      const task = recordTask(state, input, now, input.date, options);
+      if (input.performedDate !== undefined) {
+        assert(task?.type === 'teaching' && !task.weeklyTarget && activityDate >= task.date,
+          '实际查房日期不能早于固定任务的计划日期。');
+      }
       const teacher = state.teachers.find((item) => item.id === input.teacherId && item.deptId === input.deptId);
       assert(teacher, '请选择本科室的带教教师。');
       const topic = asText(input.topic);
@@ -598,6 +724,7 @@
         deptId: input.deptId,
         taskId: task ? task.id : null,
         date: activityDate,
+        ...(input.performedDate !== undefined ? { plannedDate: task.date } : {}),
         week: weekStart(activityDate),
         teacherId: teacher.id,
         teacherName: teacher.name,
@@ -612,7 +739,8 @@
           ...memoFields(input.memo, { draftOnly: true }), updatedBy: actor.id, updatedAt: submittedAt
         },
         submittedAt,
-        completion
+        completion,
+        ...(duplicate ? { distinctReason: asText(input.distinctReason) } : {})
       };
       if (requestId) record.requestId = requestId;
       if (input.type === 'teaching' && !task) record.unscheduled = true;
@@ -621,12 +749,117 @@
       return record;
     }
 
+    function updateRecord(recordId, patch) {
+      const state = read();
+      const index = state.records.findIndex(record => record.id === recordId);
+      assert(index >= 0, '找不到这条上报记录。', 404, 'RECORD_NOT_FOUND');
+      const record = state.records[index];
+      assert(!record.voidedAt, '已撤销的记录不能补充。', 409, 'RECORD_VOIDED');
+      if (Object.hasOwn(patch, 'expectedRevision')) {
+        assert(Number.isInteger(patch.expectedRevision) && patch.expectedRevision >= 0, '记录版本号无效。');
+        assert(patch.expectedRevision === (record.revisions || []).length,
+          '记录已被其他人更新，请重新打开核对后再保存。', 409, 'RECORD_VERSION_CHANGED');
+      }
+      const reason = asText(patch.reason);
+      assert(reason && reason.length <= 1000, '请填写 1000 字以内的更正原因。');
+      const next = { ...record };
+      if (Object.hasOwn(patch, 'topic')) {
+        assert(typeof patch.topic === 'string' && asText(patch.topic).length > 0
+          && patch.topic.length <= 100, '请填写 100 字以内的主题。');
+        next.topic = asText(patch.topic);
+      }
+      if (Object.hasOwn(patch, 'teacherId')) {
+        if (patch.teacherId !== record.teacherId) {
+          const teacher = state.teachers.find(item => item.id === patch.teacherId && item.deptId === record.deptId
+            && item.active !== false);
+          assert(teacher, '请选择本科室的带教教师。');
+          next.teacherId = teacher.id;
+          next.teacherName = teacher.name;
+        }
+      }
+      if (Object.hasOwn(patch, 'date')) {
+        assert(validDate(patch.date) && patch.date <= today(timestamp()), '请选择有效的活动日期，日期不能晚于今天。');
+        next.date = patch.date;
+      }
+      if (Object.hasOwn(patch, 'notes')) {
+        assert(typeof patch.notes === 'string' && patch.notes.length <= 2000, '活动说明须为 2000 字以内。');
+        next.notes = patch.notes.trim();
+      }
+      if (Object.hasOwn(patch, 'participants')) {
+        assert(record.type === 'other' && typeof patch.participants === 'string' && patch.participants.trim()
+          && patch.participants.length <= 240, '参与人员须为 240 字以内。');
+        next.participants = patch.participants.trim();
+      }
+      if (Object.hasOwn(patch, 'activityTypeId')) {
+        assert(record.type === 'other' && state.activityTypes.some(item => item.id === patch.activityTypeId),
+          '请选择有效的活动类型。');
+        next.activityTypeId = patch.activityTypeId;
+      }
+      const task = record.taskId ? state.tasks.find(item => item.id === record.taskId) : null;
+      assert(!record.taskId || task, '原上报任务不可用，请联系教务管理员。', 409, 'TASK_NOT_FOUND');
+      if (task?.weeklyTarget) {
+        assert(next.date >= task.startDate && next.date <= task.endDate, '活动日期须在原任务规定的日期范围内。');
+      } else if (task?.type === 'bedside') {
+        assert(weekStart(next.date) === record.week, '带教日期须在原记录所属周内。');
+      } else if (task?.type === 'teaching' && record.plannedDate) {
+        assert(next.date >= task.date && next.date <= today(Date.parse(record.submittedAt)),
+          '实际查房日期须在原计划日期与首次提交日期之间。');
+      } else if (task) {
+        assert(next.date === task.date, '活动日期须与原任务日期一致。');
+      }
+      if (task?.type === 'other') {
+        assert(next.activityTypeId === task.activityTypeId, '活动类型须与原任务一致。');
+      }
+      if (record.type === 'teaching' && record.unscheduled === true && !task && next.date !== record.date) {
+        makeTasks(state, next.date, next.date);
+        assert(!state.tasks.some(item => item.type === 'teaching' && item.deptId === record.deptId
+          && (item.weeklyTarget ? item.startDate <= next.date && next.date <= item.endDate : item.date === next.date)
+          && item.active !== false && !item.cancelledAt),
+        '当天已有本科室教学查房排班，不能将无排班记录改到此日期。', 409, 'SCHEDULED_TASK_EXISTS');
+      }
+      if (record.type === 'bedside') {
+        assert(weekStart(next.date) === record.week, '带教日期须在原记录所属周内。');
+      }
+      if (Object.hasOwn(patch, 'attachments')) {
+        assert(!Object.hasOwn(patch, 'appendAttachments'), '请选择追加或替换材料中的一种。');
+        next.attachments = validateAttachments(patch.attachments);
+      }
+      if (patch.appendAttachments?.length) {
+        const additions = validateAttachments(patch.appendAttachments);
+        const existing = new Set((record.attachments || []).map(item => item.id));
+        next.attachments = [...record.attachments, ...additions.filter(item => !existing.has(item.id))];
+      }
+      const changed = ['topic', 'teacherId', 'date', 'notes', 'participants', 'activityTypeId', 'attachments'].some(key =>
+        JSON.stringify(next[key]) !== JSON.stringify(record[key]));
+      if (!changed) return record;
+      const at = new Date(timestamp()).toISOString();
+      next.week = weekStart(next.date);
+      next.revisions = [...(record.revisions || []), { id: nextId(state, 'revision'), actorId: asText(patch.updatedBy) || record.userId,
+        at, reason, previous: { ...record, revisions: undefined } }];
+      next.updatedAt = at;
+      next.updatedBy = asText(patch.updatedBy) || record.userId;
+      state.records[index] = next;
+      write(state);
+      return next;
+    }
+
     function updateMemo(recordId, memo) {
       const state = read();
       const record = state.records.find((item) => item.id === recordId);
       assert(record, '找不到这条上报记录。', 404, 'RECORD_NOT_FOUND');
       assert(memo && typeof memo === 'object' && !Array.isArray(memo), '纪要格式不正确。');
-      record.memo = { ...record.memo, ...memo };
+      const previous = record.memo;
+      if (memo.expectedVersion !== undefined && memo.expectedVersion !== (previous?.version || 0)) {
+        assert(false, '纪要已有新版本，请重新打开后核对。', 409, 'MEMO_VERSION_CHANGED');
+      }
+      const values = memoFields(memo, { previous });
+      if (previous && Object.entries(values).every(([key, value]) => previous[key] === value)) return record;
+      if (previous?.status === 'confirmed') {
+        const reason = asText(memo.reason);
+        assert(reason && reason.length <= 1000, '请填写 1000 字以内的纪要更正原因。');
+        (record.memoRevisions ??= []).push({ previous: { ...previous }, reason, actorId: memo.updatedBy, at: memo.updatedAt });
+      }
+      record.memo = { ...values, updatedBy: memo.updatedBy, updatedAt: memo.updatedAt, version: (previous?.version || 0) + 1 };
       write(state);
       return record;
     }
@@ -647,7 +880,7 @@
       state.activityPlans ??= [];
       const existing = fields.id && state.activityPlans.find(plan => plan.id === fields.id);
       assert(!fields.id || existing, '找不到这条活动计划。', 404, 'CATALOG_NOT_FOUND');
-      const plan = buildActivityPlan(state, existing, fields, existing?.id || nextId(state, 'activity-plan'));
+      const plan = buildActivityPlan(state, existing, fields, existing?.id || nextId(state, 'activity-plan'), clock(), 'admin');
       if (existing) state.activityPlans[state.activityPlans.indexOf(existing)] = plan;
       else state.activityPlans.push(plan);
       write(state);
@@ -665,7 +898,8 @@
       return getTaskStatus(task, state, now);
     }
 
-    return { read, ensureTasks, saveRule, disableRule, saveTemporaryTask, submit, updateMemo, saveActivityType, saveActivityPlan, status };
+    return { read, ensureTasks, saveRule, disableRule, saveTemporaryTask, submit, updateRecord,
+      updateMemo, saveActivityType, saveActivityPlan, status };
   }
 
   const api = {
@@ -679,17 +913,26 @@
     monthlyOrdinal,
     canReportBedsideGoal,
     buildActivityPlan,
+    countsInPlanStatistics,
     labels,
     types,
     directReportTypes,
     statusInfo,
     recordTeacherName,
     recordReporterName,
+    possibleDuplicate,
     recordTeacherOptions,
     recordTeacherCount,
     activityPlanProgress,
+    recordBelongsToTask,
+    taskProgress,
+    taskStatisticsDate,
+    belongsToRange,
+    weeklyTaskProgress,
+    taskTime,
+    weeklyWindows,
     validateAttachments,
-    memoFields
+    memoFields, memoLimits
   };
   root.RoundStore = api;
   if (typeof module === 'object' && module.exports) module.exports = api;

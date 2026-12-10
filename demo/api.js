@@ -30,6 +30,7 @@
         const detail = typeof data?.error === 'string' ? data.error : data?.message || data?.error?.message;
         const error = new Error(detail || '服务器请求失败，请重试。');
         error.status = response.status;
+        error.code = data?.code;
         throw error;
       }
       if (data === undefined) throw new Error('服务器返回了无法读取的数据，请重试。');

@@ -33,7 +33,12 @@ function createDingtalkAuth({ clock = () => new Date() } = {}) {
     }
     if (pending.size >= maximumPending) pending.delete(pending.keys().next().value);
     const token = randomBytes(32).toString('base64url');
-    pending.set(token, { state, route: allowedRoutes.has(route) ? route : 'home', expiresAt: now + lifetime * 1000 });
+    let returnRoute = allowedRoutes.has(route) ? route : 'home';
+    if (route?.startsWith('task?')) {
+      const id = new URLSearchParams(route.slice(5)).get('id');
+      if (id && id.length <= 256) returnRoute = 'task?' + new URLSearchParams({ id });
+    }
+    pending.set(token, { state, route: returnRoute, expiresAt: now + lifetime * 1000 });
     return cookie(token, lifetime, secure);
   }
 

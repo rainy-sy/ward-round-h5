@@ -320,9 +320,11 @@ test('钉钉绑定映射可用，未绑定身份被拒绝登录', async t => {
   assert.equal(list.bindings[0].name, '李老师');
 
   currentOpenId = 'open-bound';
-  const second = await (await visitor.request('GET', '/api/integrations/dingtalk/auth-url')).json();
+  const targetRoute = 'task?' + new URLSearchParams({ id: 'teaching:medicine:2026-11-17' });
+  const second = await (await visitor.request('GET', '/api/integrations/dingtalk/auth-url?route=' + encodeURIComponent(targetRoute))).json();
   const granted = await visitor.request('POST', '/api/integrations/dingtalk/login', { code: 'any', state: second.state });
   assert.equal(granted.status, 200);
+  assert.equal((await granted.json()).returnRoute, targetRoute);
   const me = await (await visitor.request('GET', '/api/session')).json();
   assert.equal(me.user.id, 'teacher1');
 
@@ -463,7 +465,7 @@ test('保存成功后后台转写，失败保留录音，优先保留手工原�
     assert.equal(upload.status, 201);
     const attachment = await upload.json();
     const input = { requestId, type: 'non-teaching', teacherId: teacher.id, date: '2026-11-18',
-      topic: '后台转写验收', attachments: [{ id: attachment.id }] };
+      topic: '后台转写验收 ' + requestId, attachments: [{ id: attachment.id }] };
     const response = await staff.request('POST', '/api/records', input);
     assert.equal(response.status, 200, await response.clone().text());
     const record = await response.json();

@@ -64,12 +64,13 @@
   function chooseReportTask(dialog, candidates, app) {
     dialog.innerHTML = '<form method="dialog" class="stack">'
       + '<h2 id="report-task-title">关联已有待办</h2>'
-      + '<p class="muted">同科室、同日期有匹配的待办。选择一项后，本次上报会完成对应任务。</p>'
+      + '<p class="muted">找到与科室和活动日期匹配的待办。关联后，本次上报计入该任务的进度。</p>'
       + '<ul class="flow-list">'
       + candidates.map(item => '<li><label class="report-task-option"><input type="radio" name="taskId" required value="'
         + app.escape(item.id) + '"' + (candidates.length === 1 ? ' checked' : '') + '>'
         + '<span><strong>' + app.escape(item.title || app.label(item.type)) + '</strong><small>'
-        + (item.source === 'temporary' ? '单次派发' : '周期任务') + ' · ' + app.escape(item.date) + '</small>'
+        + (item.weeklyTarget ? '每周次数' : item.source === 'temporary' ? '单次派发' : '周期任务') + ' · '
+        + app.escape(item.weeklyTarget ? item.startDate + ' 至 ' + item.endDate : item.date) + '</small>'
         + (item.note ? '<small>' + app.escape(item.note) + '</small>' : '') + '</span></label></li>').join('')
       + '</ul><div class="form-actions">'
       + '<button class="btn primary" value="link">关联并提交</button>'
@@ -86,13 +87,57 @@
     });
   }
 
+  function chooseDuplicate(dialog, record, canMerge, app) {
+    dialog.innerHTML = '<form method="dialog" class="stack">'
+      + '<h2>发现疑似同场记录</h2>'
+      + '<p class="muted">同科室、同日期、同带教教师和主题已有一条记录：'
+      + app.escape(record.topic) + '。请确认这是补充原记录，还是另一场活动。</p>'
+      + (!canMerge ? '<p class="flow-error">这条记录关联了不同任务，不能直接合并；请查看原记录或说明区别后另建。</p>' : '')
+      + '<label class="field"><span>另一场活动的区别说明</span><textarea name="reason" maxlength="200" rows="2" placeholder="例如：同日第二场，参与人员不同"></textarea></label>'
+      + '<div class="form-actions">'
+      + (canMerge ? '<button class="btn primary" value="merge" formnovalidate>补充到原记录</button>' : '')
+      + '<button class="btn secondary" value="distinct" formnovalidate>确认为另一场</button>'
+      + '<button class="btn quiet" value="view" formnovalidate>查看已有记录</button>'
+      + '<button class="btn quiet" value="" formnovalidate>返回修改</button></div></form>';
+    dialog.returnValue = '';
+    return new Promise(resolve => {
+      dialog.addEventListener('close', () => {
+        const action = dialog.returnValue;
+        const reason = dialog.querySelector('[name="reason"]')?.value.trim() || '';
+        if (action === 'distinct' && !reason) {
+          app.toast('请说明两场活动的区别，再确认另建。');
+          return resolve();
+        }
+        resolve(action ? { action, reason } : undefined);
+      }, { once: true });
+      dialog.showModal();
+    });
+  }
+
+  function combinedNotes(previous, addition) {
+    const oldText = (previous || '').trim();
+    const newText = (addition || '').trim();
+    if (!newText || oldText === newText || oldText.includes(newText)) return oldText;
+    const combined = [oldText, newText].filter(Boolean).join('\n\n');
+    if (combined.length > 2000) throw new Error('合并后活动说明超过 2000 字，请缩短内容后重试。');
+    return combined;
+  }
+
+  function combinedParticipants(previous, addition) {
+    const names = [...new Set([previous, addition].flatMap(value => (value || '').split(/[、，,]/))
+      .map(value => value.trim()).filter(Boolean))];
+    const combined = names.join('、');
+    if (combined.length > 240) throw new Error('合并后参与人员超过 240 字，请缩短内容后重试。');
+    return combined;
+  }
+
   function renderReport(host, params, app) {
     const state = app.state();
     const actor = app.actor();
     const task = state.tasks.find(item => item.id === params.taskId);
     const type = task?.type || params.type;
     const activityTask = task?.type === 'other';
-    const directReportTask = task && RoundStore.directReportTypes.includes(task.type);
+    const directReportTask = task && !task.weeklyTarget && RoundStore.directReportTypes.includes(task.type);
     if (!types.includes(type) || (params.taskId && !task)) {
       return block(host, app, '找不到上报任务', '请从对应的业务入口重新打开。');
     }
@@ -113,7 +158,8 @@
     }
     const grant = lateGrant(task, state);
     const status = task && app.store.status(task, state);
-    if (task && !['due', 'grace'].includes(status) && !(directReportTask && status === 'overdue') && !grant) {
+    const weeklyOpen = task?.weeklyTarget && status === 'done' && app.today() <= task.endDate;
+    if (task && !['due', 'grace'].includes(status) && !(directReportTask && status === 'overdue') && !weeklyOpen && !grant) {
       const recorded = state.records.find(record => !record.voidedAt && record.taskId === task.id);
       if (recorded) {
         app.go('record', { id: recorded.id, ...calendarContext(params, task.date) });
@@ -139,26 +185,30 @@
     const bedsideGoal = type === 'bedside' && !task && params.date <= today
       && RoundStore.canReportBedsideGoal(state, initialDept, params.date)
       && !state.tasks.some(item => item.type === 'bedside' && item.deptId === initialDept && item.week === RoundStore.weekStart(params.date));
-    const bedsideStart = type === 'bedside' && !bedsideGoal ? task?.week || RoundStore.weekStart(today) : '';
-    const bedsideEnd = bedsideStart ? RoundStore.addDays(bedsideStart, 6) : '';
-    const latestDate = bedsideEnd && bedsideEnd < today ? bedsideEnd : today;
-    const date = bedsideStart
-      ? params.date >= bedsideStart && params.date <= latestDate ? params.date : latestDate
+    const dateStart = task?.weeklyTarget ? task.startDate
+      : type === 'bedside' && !bedsideGoal ? task?.week || RoundStore.weekStart(today) : '';
+    const dateEnd = task?.weeklyTarget ? task.endDate : dateStart ? RoundStore.addDays(dateStart, 6) : '';
+    const latestDate = dateEnd && dateEnd < today ? dateEnd : today;
+    const date = dateStart
+      ? params.date >= dateStart && params.date <= latestDate ? params.date : latestDate
       : task?.date || params.date || today;
     const requestId = global.crypto?.randomUUID?.() || Date.now() + '-' + Math.random().toString(36).slice(2);
     const canLinkTask = !task && RoundStore.directReportTypes.includes(type);
     const back = () => backToCalendar(app, type, params, date, task || unscheduled ? { date } : {});
     const section = app.escape(app.label(type));
-    const fixedDate = type === 'teaching' || directReportTask || bedsideGoal;
+    const fixedDate = !task?.weeklyTarget && (type === 'teaching' || directReportTask || bedsideGoal);
+    const plannedRound = task?.type === 'teaching' && !task.weeklyTarget;
     const automatic = ' <small class="report-auto">自动</small>';
     host.innerHTML = '<header class="report-heading card">'
       + '<button type="button" class="btn quiet" data-back aria-label="返回' + section + '">‹</button>'
       + '<h1>新建' + section + '记录</h1></header>'
+      + (task?.weeklyTarget ? '<p class="grant-notice">每周任务 · ' + app.escape(task.startDate + ' 至 ' + task.endDate)
+        + ' · 目标 ' + task.weeklyTarget + ' 次' + (status === 'grace' ? ' · 当前提交记为补报' : '') + '</p>' : '')
       + (directReportTask ? '<div class="grant-notice report-task-summary"><strong>'
         + (task.source === 'recurring' ? '周期任务' : '单次派发') + ' · ' + app.escape(task.title || app.label(type)) + '</strong>'
         + (task.note ? '<p>' + app.escape(task.note) + '</p>' : '')
         + (status === 'overdue' ? '<p>已过计划日期，本次提交将记为补报。</p>' : '') + '</div>' : '')
-      + (unscheduled ? '<p class="grant-notice">当天没有本科室教学查房排班，记录标记为「非查房日完成」，也可计入覆盖当天的次数目标。</p>' : '')
+      + (unscheduled ? '<p class="grant-notice" data-unscheduled-note></p>' : '')
       + (grant ? '<p class="grant-notice">教务已授权补报，有效至 ' + app.escape(when(grant.expiresAt))
         + '。授权原因 ' + app.escape(grant.reason) + '</p>' : '')
       + '<form id="ward-report-form" class="stack">'
@@ -171,10 +221,12 @@
           + '</select></label>')
       + '<label class="card field"><span>带教教师 <b class="report-required" aria-hidden="true">*</b></span><select name="teacherId" required><option value="">请选择</option>'
       + optionList(app, teachers) + '</select></label>'
-      + '<label class="card field"><span>日期' + (fixedDate ? automatic : ' <b class="report-required" aria-hidden="true">*</b>')
+      + '<label class="card field"><span>' + (plannedRound ? '计划查房日' : '日期') + (fixedDate ? automatic : ' <b class="report-required" aria-hidden="true">*</b>')
       + '</span><input type="date" name="date" required value="' + app.escape(date) + '" max="' + latestDate + '"'
-      + (bedsideStart ? ' min="' + bedsideStart + '"' : '')
+      + (dateStart ? ' min="' + dateStart + '"' : '')
       + (fixedDate ? ' readonly' : '') + '></label>'
+      + (plannedRound ? '<label class="card field"><span>实际查房日</span><input type="date" name="performedDate" required min="' + app.escape(task.date)
+        + '" max="' + today + '" value="' + (today === task.date ? today : '') + '"></label>' : '')
       + '<label class="card field"><span>上报人' + automatic + '</span><input readonly value="' + app.escape(actor.name) + '"></label></div>'
       + (type === 'other' ? '<div class="report-fields field-grid">'
         + (activityTask ? '<label class="card field"><span>活动类型' + automatic + '</span><input readonly value="'
@@ -191,13 +243,23 @@
       + '<label class="field"><textarea aria-label="活动说明" name="notes" rows="3" maxlength="2000" placeholder="填写讨论要点或补充说明"></textarea></label></details>'
       + '<section class="flow-submit"><p id="ward-report-error" class="flow-error" role="alert" hidden></p>'
       + '<button class="btn primary" type="submit">提交记录</button></section></form>'
-      + (canLinkTask ? '<dialog class="report-task-dialog" aria-labelledby="report-task-title"></dialog>' : '');
+      + (canLinkTask ? '<dialog class="report-task-dialog" aria-labelledby="report-task-title"></dialog>' : '')
+      + '<dialog class="report-task-dialog report-duplicate-dialog"></dialog>';
 
     host.querySelector('[data-back]').onclick = back;
     const form = host.querySelector('form');
+    const updateUnscheduledNote = () => {
+      if (!unscheduled) return;
+      const goal = app.teachingGoal(state, deptValue(), form.elements.date.value);
+      host.querySelector('[data-unscheduled-note]').textContent = goal
+        ? '本次上报计入科室教学查房次数目标（' + goal.from + ' 至 ' + goal.to + '，目标 ' + goal.target + ' 次）。'
+        : '当天没有科室教学查房排班，本次上报标记为「非查房日完成」。';
+    };
+    updateUnscheduledNote();
     // 管理员改科室后，带教教师候选跟着换，避免出现跨科室的教师。
     form.elements.deptId?.addEventListener('change', () => {
       form.elements.teacherId.innerHTML = '<option value="">请选择</option>' + optionList(app, teachersOf(form.elements.deptId.value));
+      updateUnscheduledNote();
     });
     if (teachers.some(teacher => teacher.id === params.teacherId)) form.elements.teacherId.value = params.teacherId;
     if (type === 'other' && !activityTask && state.activityTypes.some(item => item.id === params.activityTypeId && item.active !== false)) {
@@ -207,6 +269,7 @@
     const error = form.querySelector('#ward-report-error');
     const submitBar = error.parentElement;
     const taskDialog = host.querySelector('.report-task-dialog');
+    const duplicateDialog = host.querySelector('.report-duplicate-dialog');
     let busy = false;
     let recording = false;
     let pendingMedia = false;
@@ -262,14 +325,57 @@
             const snapshot = app.remote ? await app.store.load(fields.date, fields.date, taskLookup.signal) : app.state();
             taskLookup = undefined;
             if (!app.isCurrent()) return;
-            const candidates = snapshot.tasks.filter(item => item.type === type && item.deptId === (fields.deptId || initialDept)
-              && item.date === fields.date && item.active !== false && !item.cancelledAt
-              && (type !== 'other' || item.activityTypeId === fields.activityTypeId)
-              && ['due', 'grace', 'overdue'].includes(app.store.status(item, snapshot)));
+            const candidates = snapshot.tasks.filter(item => {
+              if (item.type !== type || item.deptId !== (fields.deptId || initialDept) || item.active === false || item.cancelledAt
+                || (type === 'other' && item.activityTypeId !== fields.activityTypeId)) return false;
+              const status = app.store.status(item, snapshot);
+              return item.weeklyTarget ? ['due', 'grace'].includes(status) && item.startDate <= fields.date && fields.date <= item.endDate
+                : item.date === fields.date && ['due', 'grace', 'overdue'].includes(status);
+            });
             if (candidates.length) {
               selectedTask = await chooseReportTask(taskDialog, candidates, app);
               if (selectedTask === undefined || !app.isCurrent()) return;
             }
+          }
+          const activityDate = fields.performedDate || fields.date;
+          button.textContent = '正在核对已有记录…';
+          taskLookup = new AbortController();
+          const current = app.remote ? await app.store.load(activityDate, activityDate, taskLookup.signal) : app.state();
+          taskLookup = undefined;
+          if (!app.isCurrent()) return;
+          const existing = RoundStore.possibleDuplicate(current, { ...fields, type,
+            deptId: fields.deptId || initialDept,
+            ...(activityTask ? { activityTypeId: task.activityTypeId } : {}) }, activityDate);
+          let duplicateChoice;
+          if (existing) {
+            duplicateChoice = await chooseDuplicate(duplicateDialog, existing,
+              (existing.taskId || null) === (selectedTask?.id || null), app);
+            if (!duplicateChoice || !app.isCurrent()) return;
+            if (duplicateChoice.action === 'view') {
+              app.go('record', { id: existing.id, ...calendarContext(params, existing.date) });
+              return;
+            }
+          }
+          if (duplicateChoice?.action === 'merge') {
+            const notes = combinedNotes(existing.notes, fields.notes);
+            const participants = type === 'other' ? combinedParticipants(existing.participants, fields.participants) : undefined;
+            button.textContent = '正在补充原记录…';
+            attachments = await media.save();
+            if (!app.isCurrent()) return;
+            const patch = { reason: '同场活动合并补充', expectedRevision: (existing.revisions || []).length,
+              ...(!app.remote ? { updatedBy: actor.id } : {}),
+              ...(notes !== (existing.notes || '') ? { notes } : {}),
+              ...(participants !== undefined && participants !== existing.participants ? { participants } : {}),
+              ...(attachments.length ? { appendAttachments: attachments } : {}) };
+            const record = Object.keys(patch).some(key => !['reason', 'updatedBy', 'expectedRevision'].includes(key))
+              ? await app.store.updateRecord(existing.id, patch) : existing;
+            committed = true;
+            attachments = [];
+            if (app.isCurrent()) {
+              app.toast('已补充到原记录，本次活动仍计一次');
+              app.go('record', { id: record.id, ...calendarContext(params, record.date) });
+            }
+            return;
           }
           button.textContent = '正在保存…';
           submittedAt = new Date().toISOString();
@@ -277,11 +383,13 @@
           if (!app.isCurrent()) return;
           submission = {
             ...fields, type, taskId: selectedTask?.id,
-            ...(activityTask ? { date: task.date, activityTypeId: task.activityTypeId } : {}),
+            ...(activityTask ? { activityTypeId: task.activityTypeId, ...(!task.weeklyTarget ? { date: task.date } : {}) } : {}),
             ...(unscheduled ? { unscheduled: true } : {}),
             ...(isAdmin ? { deptId: fields.deptId || initialDept, userId: actor.id }
               : (!app.remote ? { deptId: actor.deptId, userId: actor.id } : {})),
-            attachments, requestId
+            attachments, requestId,
+            ...(duplicateChoice?.action === 'distinct' ? { confirmDistinct: true,
+              distinctReason: duplicateChoice.reason } : {})
           };
         } else {
           button.textContent = '正在确认保存结果…';
@@ -296,8 +404,10 @@
         }
         if (app.isCurrent() && form.isConnected) {
           const hasRecording = record.attachments.some(attachment => attachment.type?.startsWith('audio/'));
-          app.toast(record.transcription?.status === 'queued' ? '记录和录音已保存，录音将在后台转写'
-            : hasRecording ? '记录和录音已保存，纪要可以稍后补录' : '记录已保存');
+          const savedMessage = record.transcription?.status === 'queued' ? '记录和录音已保存，录音将在后台转写'
+            : hasRecording ? '记录和录音已保存，纪要可以稍后补录' : '记录已保存';
+          app.toast(record.type === 'teaching' && app.teachingGoal(state, record.deptId, record.date)
+            ? savedMessage + '，已计入科室查房次数目标' : savedMessage);
           app.go('record', { id: record.id, ...calendarContext(params, record.date) });
         }
       } catch (cause) {
@@ -331,6 +441,7 @@
     return () => {
       taskLookup?.abort();
       if (taskDialog?.open) taskDialog.close();
+      if (duplicateDialog?.open) duplicateDialog.close();
       media.destroy();
     };
   }
@@ -358,13 +469,14 @@
     const teachers = state.teachers.filter(teacher => teacher.deptId === record.deptId && teacher.active !== false && teacher.id !== record.teacherId);
     if (record.teacherId) teachers.unshift({ id: record.teacherId, name: RoundStore.recordTeacherName(state, record) || '原带教教师' });
     const temporary = record.type === 'other' && Boolean(record.taskId);
-    const planned = Boolean(record.taskId) && record.type !== 'bedside';
+    const parent = state.tasks.find(item => item.id === record.taskId);
+    const planned = Boolean(record.taskId) && record.type !== 'bedside' && !parent?.weeklyTarget;
     const actor = app.actor();
     host.innerHTML = screen(app, '更正上报记录', '填写更正原因。保存后可在详情查看更正历史。', '记录详情')
       + '<form id="record-edit-form" class="stack"><section class="card stack">'
       + '<div class="field-grid"><label class="field"><span>科室</span><input readonly value="' + app.escape(name(state.departments, record.deptId)) + '"></label>'
-      + '<label class="field"><span>活动日期</span><input name="date" type="date" required max="' + app.today()
-      + '" value="' + app.escape(record.date) + '"' + (planned ? ' readonly' : '') + '></label>'
+      + '<label class="field"><span>' + (record.plannedDate ? '实际查房日' : '活动日期') + '</span><input name="date" type="date" required max="' + (record.plannedDate ? RoundStore.today(Date.parse(record.submittedAt)) : app.today())
+      + '" value="' + app.escape(record.date) + '"' + (record.plannedDate ? ' min="' + app.escape(record.plannedDate) + '"' : planned ? ' readonly' : '') + '></label>'
       + '<label class="field"><span>带教教师</span><select name="teacherId" required>' + optionList(app, teachers) + '</select></label></div>'
       + '<label class="field"><span>主题</span><input name="topic" value="' + app.escape(record.topic) + '" maxlength="100" required></label>'
       + '<label class="field"><span>活动说明</span><textarea name="notes" maxlength="2000" rows="3">' + app.escape(record.notes) + '</textarea></label>'
@@ -375,8 +487,9 @@
         + '" maxlength="240" required></label></div>' : '')
       + '<label class="field"><span>更正原因</span><textarea name="reason" maxlength="1000" rows="2" required placeholder="说明本次修改的内容与原因"></textarea></label></section>'
       + '<section class="card stack"><h2>现场材料</h2><p class="muted">当前共 ' + record.attachments.length + ' 个附件。</p>'
+      + '<p class="muted">选取新文件即可追加到现有材料。</p>'
       + '<label class="check-field"><input type="checkbox" name="replaceAttachments"> 替换全部现场材料</label>'
-      + '<div data-replacement hidden><p class="muted">保存后以本次所选材料替换当前附件，留空将清空附件。</p><div id="edit-media"></div></div></section>'
+      + '<p data-replacement hidden class="muted">保存后以本次所选材料替换当前附件，留空将清空附件。</p><div id="edit-media"></div></section>'
       + '<section class="card stack"><p class="flow-error" role="alert" hidden></p><button type="submit" class="btn primary">保存更正</button></section></form>';
     host.querySelector('[data-back]').onclick = () => app.go('record', recordQuery);
     const form = host.querySelector('form');
@@ -415,9 +528,12 @@
       let uploaded = [];
       let saved = false;
       try {
-        if (replace) uploaded = await editor.save();
+        uploaded = await editor.save();
         if (!app.isCurrent()) return;
-        const result = await app.store.updateRecord(record.id, { ...fields, ...(replace ? { attachments: uploaded } : {}) });
+        const result = await app.store.updateRecord(record.id, { ...fields,
+          expectedRevision: (record.revisions || []).length,
+          ...(!app.remote ? { updatedBy: actor.id } : {}), ...(replace ? { attachments: uploaded }
+          : uploaded.length ? { appendAttachments: uploaded } : {}) });
         saved = true;
         const retained = new Set(result.attachments.map(item => item.id));
         uploaded = uploaded.filter(item => !retained.has(item.id));
@@ -453,16 +569,18 @@
     const recordQuery = { id: record.id, ...calendarContext(params, record.date) };
     if (params.edit === '1' && app.remote && !record.voidedAt) return renderRecordEdit(host, record, state, app, recordQuery);
     const task = state.tasks.find(item => item.id === record.taskId);
+    const teachingGoal = record.type === 'teaching' && !record.voidedAt && app.teachingGoal(state, record.deptId, record.date);
     const memo = record.memo || {};
     const audioAttachments = (record.attachments || []).filter(item => /^audio\//.test(item.type || ''));
     const canTranscribe = app.remote && state.transcriptionConfigured;
     const memoStatus = { draft: '草稿', confirmed: '已确认' };
     const facts = [
       ['科室', name(state.departments, record.deptId)],
-      ['活动日期', record.date],
+      ...(record.plannedDate ? [['计划查房日', record.plannedDate], ['实际查房日', record.date]] : [['活动日期', record.date]]),
       ['带教教师', RoundStore.recordTeacherName(state, record) || '—'],
       ['上报人', RoundStore.recordReporterName(state, record) || name(state.users, record.userId)],
       ['提交时间', when(record.submittedAt)],
+      ...(record.distinctReason ? [['另建说明', record.distinctReason]] : []),
       ...(task && RoundStore.directReportTypes.includes(task.type)
         ? [['任务来源', (task.source === 'recurring' ? '周期任务' : '单次派发') + ' · ' + (task.title || app.label(task.type))]] : []),
       ...(record.type === 'other' ? [
@@ -474,7 +592,9 @@
       + '<div class="card-head"><h2>' + app.escape(record.topic) + '</h2>'
       + (record.voidedAt ? '<span class="pill red">已撤销</span>' : task ? pill(app, record.completion)
         : '<span class="pill ' + (record.type === 'non-teaching' ? 'blue' : 'amber') + '">'
-          + (record.type === 'non-teaching' ? '非教学日完成' : record.unscheduled ? '非查房日完成' : '已上报') + '</span>') + '</div>'
+          + (record.type === 'non-teaching' ? '非教学日完成' : record.unscheduled ? (teachingGoal ? '次数目标上报' : '非查房日完成') : '已上报') + '</span>') + '</div>'
+      + (teachingGoal ? '<p class="grant-notice">计入教学查房次数目标 · ' + app.escape(teachingGoal.from) + ' 至 ' + app.escape(teachingGoal.to)
+        + ' · <span data-goal-progress>目标 ' + teachingGoal.target + ' 次</span></p>' : '')
       + (record.voidedAt ? '<div class="void-notice">于 ' + app.escape(when(record.voidedAt)) + ' 由 '
         + app.escape(name(state.users, record.voidedBy)) + ' 撤销。原因 ' + app.escape(record.voidReason) + '。本条记录保留供核对。</div>' : '')
       + '<dl class="record-facts">' + facts.map(([label, value]) => '<div><dt>' + app.escape(label)
@@ -487,7 +607,7 @@
         : app.remote ? '听搭转写待接入。已保存的录音可在现场材料里回听，也可以手工填写原文。'
           : '可手工填写原文，再整理成纪要草稿。') + '</p>'
       + '<form id="memo-form" class="stack">'
-      + '<label class="field"><span>会议原文或口述整理</span><textarea name="transcript" rows="4" maxlength="8000" placeholder="粘贴文字或填写讨论要点">'
+      + '<label class="field"><span>会议原文或口述整理</span><textarea name="transcript" rows="4" maxlength="' + RoundStore.memoLimits.transcript + '" placeholder="粘贴文字或填写讨论要点">'
       + app.escape(memo.transcript) + '</textarea></label>'
       + '<div class="form-actions">' + (canTranscribe ? audioAttachments.map((attachment, index) =>
         '<button type="button" class="btn secondary" data-transcribe="' + app.escape(attachment.id) + '">转写录音'
@@ -495,13 +615,19 @@
       + '<button type="button" class="btn secondary" data-draft>整理成纪要草稿</button></div>'
       + ((canTranscribe && audioAttachments.length) || record.transcription
         ? '<p class="muted" data-transcribe-status role="status" hidden></p>' : '')
-      + '<label class="field"><span>纪要正文</span><textarea name="text" rows="6" maxlength="10000" placeholder="可直接编写，也可根据原文生成草稿">'
+      + '<label class="field"><span>纪要正文</span><textarea name="text" rows="6" maxlength="' + RoundStore.memoLimits.text + '" placeholder="可直接编写，也可根据原文生成草稿">'
       + app.escape(memo.text) + '</textarea></label>'
       + (memo.status === 'confirmed' ? '<p class="muted">确认人 ' + app.escape(name(state.users, memo.updatedBy))
-        + ' · ' + app.escape(when(memo.updatedAt)) + '</p>' : '')
+        + ' · ' + app.escape(when(memo.updatedAt)) + '</p><label class="field"><span>修改已确认纪要的原因</span><input name="reason" maxlength="1000"></label>' : '')
       + '<p class="flow-error" data-memo-error role="alert" hidden></p>'
       + '<div class="form-actions"><button class="btn secondary" type="submit" value="draft">保存草稿</button>'
       + '<button class="btn primary" type="submit" value="confirmed">确认纪要</button></div></form></section>'
+      + (record.memoRevisions?.length ? '<section class="card"><h2>纪要版本历史</h2>' + [...record.memoRevisions].reverse().map(revision =>
+        '<details><summary>' + app.escape(when(revision.at)) + ' · ' + app.escape(name(state.users, revision.actorId)) + '</summary>'
+        + '<p>更正原因 ' + app.escape(revision.reason) + '</p><p>原确认人 ' + app.escape(name(state.users, revision.previous.updatedBy))
+        + ' · ' + app.escape(when(revision.previous.updatedAt)) + '</p><h3>更正前原文</h3><p class="record-notes">'
+        + app.escape(revision.previous.transcript) + '</p><h3>更正前纪要</h3><p class="record-notes">'
+        + app.escape(revision.previous.text) + '</p></details>').join('') + '</section>' : '')
       + revisionHistory(record, state, app)
       + '<div class="form-actions"><button type="button" class="btn secondary" data-stats>查看数据统计</button>'
       + (app.remote ? '<a class="btn primary" href="' + app.escape(RoundInsights.recordExportLink(record.id) + '.pdf') + '">下载 PDF</a>'
@@ -513,6 +639,7 @@
         + '<label class="field"><span>撤销原因</span><input name="reason" maxlength="1000" required></label>'
         + '<p class="flow-error" role="alert" hidden></p><button type="submit" class="btn danger">撤销记录</button></form></section>' : '') + '</div>';
     host.querySelector('[data-back]').onclick = () => backToCalendar(app, record.type, params, record.date, { date: record.date });
+    if (teachingGoal) app.showTeachingGoalProgress(host.querySelector('[data-goal-progress]'), teachingGoal);
     host.querySelector('[data-stats]').onclick = () => app.go('statistics', { type: record.type });
     const editButton = host.querySelector('[data-edit]');
     if (editButton) editButton.onclick = () => app.go('record', { ...recordQuery, edit: '1' });
@@ -526,6 +653,9 @@
     let saving = false;
     let pollTimer;
     let pollController;
+    let memoVersion = memo.version || 0;
+    const touched = new Set();
+    form.addEventListener('input', event => { touched.add(event.target.name); });
     function showAutoTranscription(current) {
       const job = current.transcription;
       const pending = job?.status === 'queued' && canTranscribe;
@@ -536,15 +666,21 @@
         queued: pending ? '录音正在后台转写。可以先离开页面，稍后回来查看。' : '听搭转写服务暂不可用，可先手工填写原文。',
         completed: hasManualText ? '后台转写已完成。已保留你正在填写的原文。' : '后台转写已完成，请核对原文。',
         skipped: '已保留手工填写的内容。',
-        failed: job?.error === 'too-long' ? '转写原文超出 8000 字，可分段重试或手工填写。'
+        partial: '部分录音转写失败。已保存成功的部分，可重试录音 ' + (job?.failedIds || []).map(id => audioAttachments.findIndex(a => a.id === id) + 1).join('、') + '。',
+        failed: job?.error === 'too-long' ? '转写内容超过单条纪要上限，可分段核对录音并整理。'
           : '自动转写失败。录音已保存，可重试或手工填写原文。'
       }[job?.status];
       transcribeStatus.textContent = statusText || '';
       transcribeStatus.hidden = !statusText;
       for (const button of transcribeButtons) button.disabled = pending || !!current.voidedAt;
-      if (job?.status === 'completed' && savedMemo?.transcript && !transcript.value.trim()) {
-        transcript.value = savedMemo.transcript;
-        transcript.defaultValue = savedMemo.transcript;
+      if (['completed', 'partial'].includes(job?.status) && savedMemo && savedMemo.updatedBy === 'system') {
+        memoVersion = savedMemo.version || 0;
+        for (const key of ['transcript', 'text']) {
+          if (!touched.has(key) && !form.elements[key].value.trim() && savedMemo[key]) {
+            form.elements[key].value = savedMemo[key];
+            form.elements[key].defaultValue = savedMemo[key];
+          }
+        }
         const label = host.querySelector('[data-memo-status]');
         label.textContent = memoStatus[savedMemo.status];
         label.classList.toggle('green', savedMemo.status === 'confirmed');
@@ -576,20 +712,31 @@
     for (const button of transcribeButtons) {
       button.onclick = async () => {
         const target = form.elements.transcript;
-        if (target.value.trim()) return showError('原文已有内容，清空后可重新转写。');
+        const original = target.value;
+        const originalText = form.elements.text.value;
+        if (original.trim() && !window.confirm('原文已有内容，将本段转写追加到原文末尾？')) return;
         for (const action of transcribeButtons) action.disabled = true;
         transcribeStatus.textContent = '正在转写。记录和录音已保存，可以先手工填写原文。';
         transcribeStatus.hidden = false;
         message.hidden = true;
         try {
-          const { transcript } = await app.transcribe(button.dataset.transcribe);
+          const { transcript, summary } = await app.transcribe(button.dataset.transcribe);
           if (!app.isCurrent() || !form.isConnected) return;
-          if (target.value.trim()) {
+          if (target.value !== original) {
             transcribeStatus.textContent = '已保留你填写的原文。';
             return;
           }
-          target.value = transcript;
-          transcribeStatus.textContent = '转写完成，请核对文字后整理成纪要。';
+          const next = [original.trim(), transcript].filter(Boolean).join('\n\n');
+          if (next.length > RoundStore.memoLimits.transcript || (!originalText && summary?.length > RoundStore.memoLimits.text)) {
+            return showError('内容超过单条纪要上限，请分段核对或精简后再保存。');
+          }
+          target.value = next;
+          touched.add('transcript');
+          if (!originalText.trim() && !form.elements.text.value.trim() && summary) {
+            form.elements.text.value = summary;
+            touched.add('text');
+          }
+          transcribeStatus.textContent = '转写完成，请核对后保存。';
         } catch (error) {
           if (app.isCurrent() && form.isConnected && !app.handleError(error)) {
             transcribeStatus.hidden = true;
@@ -609,7 +756,7 @@
       message.hidden = true;
       try {
         const { text, source } = await app.summarize(record.topic, transcript);
-        form.elements.text.value = text;
+        if (!form.elements.text.value.trim()) { form.elements.text.value = text; touched.add('text'); }
         if (source === 'ai' && typeof app.toast === 'function') app.toast('已由 AI 生成纪要草稿，请核对后确认。');
       } catch (error) {
         showError(error.message);
@@ -631,7 +778,7 @@
       try {
         await app.store.updateMemo(record.id, {
           ...(transcript || form.elements.transcript.defaultValue || record.transcription?.status !== 'queued' ? { transcript } : {}),
-          text, status,
+          text, status, expectedVersion: memoVersion, reason: form.elements.reason?.value || '',
           ...(!app.remote ? { updatedBy: actor.id, updatedAt: new Date().toISOString() } : {})
         });
         if (!app.isCurrent()) return;
@@ -745,7 +892,7 @@
     const goalMetrics = !teacher;
     const participationMetrics = !scheduled.has(type);
     const selectedDeptIds = new Set(selected.map(department => department.id));
-    const overlappingGoals = goalMetrics ? (state.activityPlans || []).filter(goal => goal.active !== false
+    const overlappingGoals = goalMetrics ? (state.activityPlans || []).filter(goal => RoundStore.countsInPlanStatistics(goal)
       && (goal.type || 'other') === type
       && Number(goal.target) > 0 && selectedDeptIds.has(goal.deptId) && goal.from <= to && goal.to >= from
       && (!activity || goal.activityTypeId === activity.id)) : [];
@@ -761,12 +908,13 @@
       const tasks = goalMetrics ? state.tasks.filter(task => task.type === type && task.deptId === department.id &&
         task.active !== false && !task.cancelledAt &&
         (!activity || task.activityTypeId === activity.id) &&
-        inPeriod(type === 'bedside' ? task.week : task.date, from, to))
+        inPeriod(RoundStore.taskStatisticsDate(task), from, to))
         .map(task => ({ ...task, status: app.store.status(task, state) })) : [];
       const periodic = temporaryMetrics ? tasks.filter(task => task.source === 'recurring') : tasks;
       const doneCount = periodic.filter(done).length;
       const plans = coveredGoals.filter(plan => plan.deptId === department.id);
       const { target: planTarget, completed: planDone } = RoundStore.activityPlanProgress(plans, records);
+      const weekly = RoundStore.weeklyTaskProgress(tasks, state, Date.parse(asOf));
       return {
         department, records, tasks, total: periodic.length,
         done: doneCount,
@@ -775,7 +923,7 @@
         wait: periodic.filter(task => ['waiting', 'due', 'grace'].includes(task.status)).length,
         fullRate: periodic.length ? doneCount / periodic.length : -1,
         count: records.length, teachers: RoundStore.recordTeacherCount(records),
-        planTarget, planDone, planRate: planTarget ? planDone / planTarget : -1
+        planTarget, planDone, planRate: planTarget ? planDone / planTarget : -1, weekly
       };
     });
     const recordTotal = scoped.reduce((count, row) => count + row.count, 0);
@@ -818,7 +966,7 @@
     }
     totals.fullRate = totals.total ? totals.done / totals.total : -1;
     totals.planRate = totals.planTarget ? totals.planDone / totals.planTarget : -1;
-    const lead = showTaskMetrics ? ['总体完成率', statisticValue(totals, 'fullRate')]
+    const lead = showTaskMetrics ? ['本期任务进度', totals.total ? totals.done + ' / ' + totals.total : '—']
       : totals.planTarget ? ['次数目标进度', totals.planDone + ' / ' + totals.planTarget]
         : ['有效记录数', totals.count];
     const scopeHint = teacher ? '教师筛选只统计本人参与的记录。任务和活动目标按科室计算。' : '';
@@ -878,6 +1026,16 @@
         + allColumns.slice(1).map(column => cell(totals, column.key)).join('') + '</tr></tfoot></table></div>';
     }
     const drill = active ? scoped[0] : null;
+    const teacherCounts = new Map();
+    for (const record of drill?.records || []) {
+      const entry = teacherCounts.get(record.teacherId) || { name: RoundStore.recordTeacherName(state, record), count: 0 };
+      entry.count++;
+      teacherCounts.set(record.teacherId, entry);
+    }
+    const weeklyTotals = scoped.reduce((total, row) => ({
+      target: total.target + row.weekly.target,
+      completed: total.completed + row.weekly.completed
+    }), {target: 0, completed: 0});
     const filterSummary = [active?.name, teacher?.name, type === 'other' ? activity?.name : undefined].filter(Boolean).join(' · ');
     const departmentTitle = !taskMetrics && !temporaryMetrics && teacher ? '按科室汇总有效记录' : ({
       teaching: '科室查房任务', bedside: '科室带教任务', 'non-teaching': '科室非教学日上报', other: '科室活动目标与记录'
@@ -906,6 +1064,8 @@
       + (showActivityCycle ? '<div class="stats-lead" data-recurring-progress><strong>' + totals.done + ' / ' + totals.total
         + '</strong><h2>周期任务进度</h2></div>' : '')
       + '</div>' + statisticMetrics(metrics)
+      + (weeklyTotals.target ? '<p class="muted stats-scope-hint" data-weekly-stat>每周次数累计 '
+        + weeklyTotals.completed + ' / ' + weeklyTotals.target + '</p>' : '')
       + (showTaskMetrics && totals.planTarget ? '<p class="muted stats-scope-hint">次数目标 ' + totals.planDone + ' / ' + totals.planTarget + '</p>' : '')
       + (scopeHint ? '<p class="muted stats-scope-hint">' + app.escape(scopeHint) + '</p>' : '')
       + (partialGoals ? '<p class="muted stats-scope-hint">有 ' + partialGoals
@@ -914,11 +1074,18 @@
       + '<p class="muted stats-scope">' + from + ' 至 ' + to + (filterSummary ? ' · ' + app.escape(filterSummary) : '') + '</p></div>'
       + (app.remote ? '<a class="btn secondary stats-export" href="' + app.escape(RoundInsights.exportLink(nextParams)) + '">导出当前结果</a>' : '')
       + '</div>' + departmentTable() + '</section>'
+      + (drill && teacherCounts.size ? '<section class="card"><h2>' + app.escape(active.name) + ' · 带教教师</h2>'
+        + '<div class="flow-list">' + [...teacherCounts].map(([id, entry]) => '<button type="button" class="btn quiet" data-drill-teacher="'
+          + app.escape(id) + '">' + app.escape(entry.name || '教师') + ' · ' + entry.count + ' 次</button>').join('')
+        + (teacher ? '<button type="button" class="btn quiet" data-drill-teacher="">查看全部教师</button>' : '')
+        + '</div></section>' : '')
       + (temporaryMetrics ? singleSummary : '')
       + '<section class="card" data-trend></section>'
       + (drill && (showTaskMetrics || showActivityCycle || temporaryMetrics) ? '<section class="card"><h2>' + app.escape(active.name) + '任务</h2>'
         + (drill.tasks.length ? '<ul class="flow-list">' + drill.tasks.map(task => '<li class="flow-task-line"><span>'
-          + app.escape(temporaryMetrics ? task.title + ' · ' + task.date : task.date) + '</span>' + pill(app, task.status) + '</li>').join('')
+          + app.escape(task.weeklyTarget ? task.startDate + ' 至 ' + task.endDate + ' · '
+            + Math.min(RoundStore.taskProgress(task, state, Date.parse(asOf)).completed, task.weeklyTarget) + '/' + task.weeklyTarget
+            : temporaryMetrics ? task.title + ' · ' + task.date : task.date) + '</span>' + pill(app, task.status) + '</li>').join('')
           + '</ul>' : '<p class="empty">所选范围暂无任务。</p>') + '</section>' : '')
       + '<section class="card"><div class="card-head"><div><h2>有效记录明细</h2><p>按实际活动日期，每条有效上报计一次。</p></div><span class="pill blue">'
       + records.length + ' 条</span></div><div data-record-list></div></section>'
@@ -926,7 +1093,7 @@
       + (app.remote ? '（服务器时间）' : '（浏览器时间）') + '</p>'
       + '<p class="muted">记录按活动日期筛选，任务按计划所属周期查询。'
       + (showTaskMetrics ? '完成率为已完成任务数除以全部应查任务数，补报计入完成。尚在提交期限内的任务计入待完成，过了提交期限仍未上报的任务计入逾期未完成。' : '')
-      + (taskMetrics && type === 'bedside' ? '床头带教按周开始日期筛选，一科室一周计一项任务。' : '')
+      + (taskMetrics && type === 'bedside' ? '床头带教一科室一周计一项任务。每周次数任务按窗口开始日期归属，达到配置的次数才计为完成。' : '')
       + (teacher ? '教师筛选按实际记录计算，排班按科室统计。' : '')
       + (participationMetrics ? '参与教师按有效记录中的带教教师去重，科室占比按当前筛选范围内的记录总数计算。' : '')
       + (goalMetrics ? '次数目标按完整覆盖的目标日期范围计算。各科室、各教学业务独立累计有效记录。' : '')
@@ -941,6 +1108,8 @@
       app.go('statistics', { ...nextParams, type: button.dataset.type, activityTypeId: undefined, sort: undefined, dir: undefined });
     };
     for (const button of host.querySelectorAll('[data-dept]')) button.onclick = () => app.go('statistics', { ...nextParams, deptId: button.dataset.dept });
+    for (const button of host.querySelectorAll('[data-drill-teacher]')) button.onclick = () =>
+      app.go('statistics', { ...nextParams, teacherId: button.dataset.drillTeacher || undefined });
     for (const button of host.querySelectorAll('[data-record]')) button.onclick = () => app.go('record', { id: button.dataset.record });
     for (const button of host.querySelectorAll('[data-sort]')) button.onclick = () => app.go('statistics', {
       ...nextParams, sort: button.dataset.sort, dir: button.dataset.sort === sort && direction === 'desc' ? 'asc' : 'desc'
