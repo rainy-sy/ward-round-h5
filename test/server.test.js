@@ -106,7 +106,13 @@ function client(server, fixedHeaders = {}) {
     assert.equal(response.status, 200, await response.clone().text());
     return response;
   }
-  return { request, login };
+  async function material(teacherId){
+    const upload=await rawRequest(root+'/api/attachments',{method:'POST',headers:{
+      Cookie:cookie,'Content-Type':'image/png','X-Filename':'round.png','X-Teacher-Id':teacherId},body:solidPng()});
+    assert.equal(upload.status,201,await upload.clone().text());
+    return {notes:'带教总结',attachments:[{id:(await upload.json()).id}]};
+  }
+  return { request, login, material };
 }
 
 async function setup(t, options = {}) {
@@ -155,62 +161,29 @@ test('局域网模式按持久化密码准入，初始化默认密码仍被拒�
   }), /默认密码/);
 });
 
-test('演示放行开关允许外部入口显式使用统一口令', async t => {
-  const { directory } = await setup(t);
-  const allowed = await startServer({
-    port: 0, dataDirectory: path.join(directory, 'demo-allowed'),
-    host: '0.0.0.0', publicOrigin: 'http://ward.test',
-    allowDemoPassword: true
-  });
-  try {
-    const login = await client(allowed, { Host: 'ward.test' })
-      .request('POST', '/api/session', { username: 'admin', password: '123456' });
-    assert.equal(login.status, 200);
-  } finally {
-    await close(allowed);
+test('本地不再新建账号，管理员授权留痕，提交后原上报人与教务均不可改动记录',async t=>{
+  const {server}=await setup(t);
+  const admin=client(server),staff=client(server);
+  await admin.login('admin'); await staff.login('teacher3');
+  assert.equal((await admin.request('POST','/api/users',{name:'新教师'})).status,410);
+  assert.equal((await staff.request('POST','/api/member-settings',{id:'teacher3',role:'admin'})).status,403);
+  assert.equal((await admin.request('POST','/api/member-settings',{id:'admin',role:'staff'})).status,409);
+  const body={type:'non-teaching',teacherId:'teacher3',date:'2026-11-18',topic:'原始主题',...await staff.material('teacher3')};
+  const response=await staff.request('POST','/api/records',body);
+  assert.equal(response.status,200,await response.clone().text());
+  const url='/api/records/'+(await response.json()).id;
+  for (const who of [admin,staff]){
+    assert.equal((await who.request('PATCH',url,{topic:'修改',reason:'更正'})).status,409);
+    assert.equal((await who.request('POST',url+'/void',{reason:'撤销'})).status,409);
+    assert.equal((await who.request('DELETE',url)).status,409);
+    assert.equal((await (await who.request('GET',url)).json()).topic,body.topic);
   }
-});
-
-test('新建具名账号、修订撤销及审计可通过接口验收', async t => {
-  const { server } = await setup(t);
-  const admin = client(server);
-  const person = client(server);
-  const stranger = client(server);
-  await admin.login('admin');
-  const added = await admin.request('POST', '/api/users', {
-    username: 'li.pediatrics', name: '儿科李老师', deptId: 'pediatrics', role: 'staff', password: 'new-person-password'
-  });
-  assert.equal(added.status, 200);
-  const user = await added.json();
-  assert.equal(user.id, 'li.pediatrics');
-  assert.equal(user.password, undefined);
-  await person.login(user.id, 'new-person-password');
-  await stranger.login('teacher2');
-  const reportResponse = await person.request('POST', '/api/records', {
-    type: 'non-teaching', date: '2026-11-18', teacherId: 'teacher3',
-    topic: '原始记录', requestId: 'record-edit-test'
-  });
-  assert.equal(reportResponse.status, 200);
-  const record = await reportResponse.json();
-  const changed = await person.request('PATCH', '/api/records/' + record.id, {
-    topic: '订正后的主题', teacherId: 'teacher3', reason: '订正主题'
-  });
-  assert.equal(changed.status, 200);
-  const revision = await changed.json();
-  assert.equal(revision.submittedAt, record.submittedAt);
-  assert.equal(revision.revisions[0].previous.topic, '原始记录');
-  assert.equal((await stranger.request('PATCH', '/api/records/' + record.id, { topic: '越权', reason: '越权' })).status, 403);
-  assert.equal((await admin.request('POST', '/api/records/' + record.id + '/void', { reason: '重复活动撤销' })).status, 200);
-  const list = await (await admin.request('GET', '/api/records?from=2026-11-18&to=2026-11-18')).json();
-  assert.equal(list.total, 0);
-  const historical = await (await admin.request('GET', '/api/records/' + record.id)).json();
-  assert.ok(historical.voidedAt);
-  const audit = await (await admin.request('GET', '/api/audit')).json();
-  assert.ok(audit.auditLogs.some(entry => entry.action === 'record.update' && entry.reason === '订正主题'));
-  assert.equal((await person.request('GET', '/api/audit')).status, 403);
-  const revoked = await admin.request('POST', '/api/users', { ...user, active: false });
-  assert.equal(revoked.status, 200);
-  assert.equal((await person.request('GET', '/api/state')).status, 401);
+  assert.equal((await admin.request('POST','/api/member-settings',{id:'teacher3',role:'admin'})).status,200);
+  assert.equal((await staff.request('GET','/api/state')).status,401);
+  await staff.login('teacher3');
+  const state=await (await staff.request('GET','/api/state')).json();
+  assert.ok(state.auditLogs.some(item=>item.action==='record.submit'));
+  assert.ok(state.users.some(u=>u.id==='teacher3' && u.role==='admin'));
 });
 
 test('范围快照、分页和深链使用同一权限范围', async t => {
@@ -219,16 +192,17 @@ test('范围快照、分页和深链使用同一权限范围', async t => {
   const staff = client(server);
   const other = client(server);
   await admin.login('admin');
+  assert.equal((await admin.request('POST','/api/upload-settings',require('./support/materials'))).status,200);
   await staff.login('teacher3');
   await other.login('teacher2');
-  const rule = await admin.request('POST', '/api/rules', {
-    type: 'teaching', deptId: 'pediatrics', weekday: 3, startDate: '2026-11-18'
+  const rule = await admin.request('POST', '/api/calendar-rules', {
+    type:'teaching',deptId:'pediatrics',dates:['2026-11-18'],repeat:'once'
   });
   assert.equal(rule.status, 200);
   const items = [];
   for (const [date, topic] of [['2026-11-17', '昨日记录'], ['2026-11-18', '今日记录']]) {
     const result = await staff.request('POST', '/api/records', {
-      type: 'non-teaching', date, teacherId: 'teacher3', topic, requestId: 'page-' + date
+      type: 'non-teaching', date, teacherId: 'teacher3', topic, requestId: 'page-' + date,...await staff.material('teacher3')
     });
     assert.equal(result.status, 200);
     items.push(await result.json());
@@ -338,6 +312,7 @@ test('教务管理员可以代科室新建记录，跨科室仍被拒绝', async
   const admin = client(server);
   const staff = client(server);
   await admin.login('admin');
+  assert.equal((await admin.request('POST','/api/upload-settings',require('./support/materials'))).status,200);
   await staff.login('teacher1');
 
   const missingDept = await admin.request('POST', '/api/records', {
@@ -348,7 +323,7 @@ test('教务管理员可以代科室新建记录，跨科室仍被拒绝', async
 
   const created = await admin.request('POST', '/api/records', {
     type: 'non-teaching', date: '2026-11-18', deptId: 'medicine', teacherId: 'teacher1',
-    topic: '教务代科室上报', requestId: 'admin-report-ok'
+    topic: '教务代科室上报', requestId: 'admin-report-ok',...await admin.material('teacher1')
   });
   assert.equal(created.status, 200);
   const record = await created.json();
@@ -382,6 +357,9 @@ test('录音转写只接受已上传的音频附件', async t => {
   });
   const root = 'http://127.0.0.1:' + server.address().port;
   const staff = client(server);
+  const config = client(server);
+  await config.login('admin');
+  assert.equal((await config.request('POST','/api/upload-settings',require('./support/materials'))).status,200);
   const session = await staff.login('teacher1');
   const cookie = session.headers.get('set-cookie').split(';')[0];
   const state = await (await staff.request('GET', '/api/state')).json();
@@ -410,7 +388,7 @@ test('录音转写只接受已上传的音频附件', async t => {
   const recording = await recordingUpload.json();
   const submitted = await staff.request('POST', '/api/records', {
     type: 'non-teaching', teacherId: teacher.id, date: '2026-11-18', topic: '听搭接口验收',
-    attachments: [{ id: recording.id }], memo: { status: 'draft', transcript: '手工填写的原文' }
+    attachments: [{ id: recording.id },{id:attachment.id}], memo: { status: 'draft', transcript: '手工填写的原文' }
   });
   assert.equal(submitted.status, 200, await submitted.clone().text());
   const record = await submitted.json();
@@ -429,9 +407,53 @@ test('录音转写只接受已上传的音频附件', async t => {
   assert.equal(transcriptionCalls, 1);
 });
 
+test('结束录音后可在提交前转写并生成指定框架，模型失败不丢转写原文', async t => {
+  const wav = Buffer.from('524946462600000057415645666d74201000000001000100401f0000803e00000200100064617461020000000000', 'hex');
+  const headings = ['病例汇报','诊断与分析','治疗方案','教学要点','小结'];
+  let transcriptionCalls = 0;
+  const integrations = createIntegrations({
+    env: { WARD_ROUND_AI_SUMMARY_URL: 'https://summary.example.test/chat/completions' },
+    async transcribeWithTindamate({ audio, mimeType }) {
+      assert.equal(mimeType,'audio/wav');
+      assert.deepEqual(Buffer.from(await audio.arrayBuffer()),wav);
+      transcriptionCalls++;
+      return '模拟教学讨论原文。';
+    },
+    async fetchImpl(_url, request) {
+      const { messages } = JSON.parse(request.body);
+      assert.match(messages[1].content, /模拟教学讨论原文/);
+      if (!messages[0].content.includes('病例汇报')) return Response.json({}, { status:503 });
+      return Response.json({ choices:[{ message:{ content:headings.map(heading=>heading+'：未提及').join('\n') } }] });
+    }
+  });
+  const { server } = await setup(t, { integrations });
+  const root = 'http://127.0.0.1:' + server.address().port;
+  const staff = client(server);
+  const signIn = await staff.login('teacher1');
+  const cookie = signIn.headers.get('set-cookie').split(';')[0];
+  const preview = (type, body, authenticated = true) => rawRequest(root+'/api/integrations/recording-preview?type='+type, {
+    method:'POST', headers:{ 'Content-Type':'audio/wav', ...(authenticated ? { Cookie:cookie } : {}) }, body
+  });
+  assert.equal((await preview('non-teaching',wav,false)).status,401);
+  assert.equal((await preview('non-teaching',Buffer.from('not an audio file'))).status,415);
+  const before = await (await staff.request('GET','/api/state')).json();
+  const success = await preview('non-teaching',wav);
+  assert.equal(success.status,200,await success.clone().text());
+  assert.deepEqual(await success.json(), { transcript:'模拟教学讨论原文。',
+    summary:headings.map(heading=>heading+'：未提及').join('\n\n'),summaryStatus:'completed' });
+  const failure = await preview('other',wav);
+  assert.equal(failure.status,200,await failure.clone().text());
+  assert.deepEqual(await failure.json(),{ transcript:'模拟教学讨论原文。',summaryStatus:'failed' });
+  const after = await (await staff.request('GET','/api/state')).json();
+  assert.deepEqual(after.records,before.records);
+  assert.equal(transcriptionCalls,2);
+});
+
 test('保存成功后后台转写，失败保留录音，优先保留手工原文，并在服务重启后继续', async t => {
   const wav = Buffer.from('524946462600000057415645666d74201000000001000100401f0000803e00000200100064617461020000000000', 'hex');
   const pending = [];
+  const summaryCalls = [];
+  const otherSummary = '主题与目标：熟悉讨论流程。\n内容提纲：汇报与点评。\n重难点：证据来源。\n参与情况：小组讨论。\n效果小结：收集问题。';
   const options = {
     clock: () => new Date('2026-11-18T12:00:00+08:00'),
     async transcribeWithTindamate({ audio, mimeType }) {
@@ -442,9 +464,23 @@ test('保存成功后后台转写，失败保留录音，优先保留手工原�
       return result.promise;
     }
   };
+  options.integrations = createIntegrations({
+    env: { WARD_ROUND_AI_SUMMARY_URL: 'https://summary.example.test/chat/completions' },
+    transcribeWithTindamate: options.transcribeWithTindamate,
+    async fetchImpl(url, request) {
+      const { messages } = JSON.parse(request.body);
+      summaryCalls.push(messages);
+      return messages[0].content.includes('教学活动总结')
+        ? Response.json({ choices: [{ message: { content: otherSummary } }] })
+        : Response.json({ error: { message: '总结暂不可用' } }, { status: 503 });
+    }
+  });
   const { server, directory } = await setup(t, options);
   const root = 'http://127.0.0.1:' + server.address().port;
   const staff = client(server);
+  const config = client(server);
+  await config.login('admin');
+  assert.equal((await config.request('POST','/api/upload-settings',require('./support/materials'))).status,200);
   const session = await staff.login('teacher1');
   const cookie = session.headers.get('set-cookie').split(';')[0];
   const state = await (await staff.request('GET', '/api/state')).json();
@@ -458,18 +494,25 @@ test('保存成功后后台转写，失败保留录音，优先保留手工原�
     }
     assert.fail('未等到预期的转写状态');
   }
-  async function submitRecording(requestId) {
-    const upload = await rawRequest(root + '/api/attachments', {
-      method: 'POST', headers: { Cookie: cookie, 'Content-Type': 'audio/wav', 'X-Filename': 'recording.wav' }, body: wav
-    });
-    assert.equal(upload.status, 201);
-    const attachment = await upload.json();
-    const input = { requestId, type: 'non-teaching', teacherId: teacher.id, date: '2026-11-18',
-      topic: '后台转写验收 ' + requestId, attachments: [{ id: attachment.id }] };
+  async function submitRecording(requestId, count = 1, type = 'non-teaching') {
+    const audio = [];
+    for (let n = 0; n < count; n++) {
+      const upload = await rawRequest(root + '/api/attachments', {
+        method: 'POST', headers: { Cookie: cookie, 'Content-Type': 'audio/wav', 'X-Filename': `recording-${n}.wav` }, body: wav
+      });
+      assert.equal(upload.status, 201);
+      audio.push(await upload.json());
+    }
+    const attachment = audio[0];
+    const materials = await staff.material(teacher.id);
+    const input = { requestId, type, teacherId: teacher.id, date: '2026-11-18',
+      ...(type === 'other' ? { activityTypeId: state.activityTypes.find(item => item.active !== false).id, notes: materials.notes } : {}),
+      topic: '后台转写验收 ' + requestId, attachments: [...audio.map(({ id }) => ({ id })), ...materials.attachments] };
     const response = await staff.request('POST', '/api/records', input);
     assert.equal(response.status, 200, await response.clone().text());
     const record = await response.json();
-    assert.deepEqual(record.transcription, { status: 'queued', attachmentId: attachment.id });
+    assert.deepEqual(record.transcription, { status: 'queued', attachmentId: attachment.id,
+      ...(count > 1 ? { attachmentIds: audio.map(({ id }) => id) } : {}) });
     assert.equal(record.memo, null);
     return { record, attachment, input };
   }
@@ -487,10 +530,14 @@ test('保存成功后后台转写，失败保留录音，优先保留手工原�
   await waitForStatus(staff, first.record.id, 'queued');
   const replay = await staff.request('POST', '/api/records', first.input);
   assert.equal((await replay.json()).id, first.record.id);
-  pending[0].resolve('自动转写的原文');
+  pending[0].resolve({ transcript: '自动转写的原文',
+    summary: '## 1. **病例汇报**：病例资料。\n诊断与分析：讨论依据。\n治疗方案：未提及。\n教学要点：整理资料。\n小结：记录问题。' });
   const completed = await waitForStatus(staff, first.record.id, 'completed');
   assert.equal(completed.memo.transcript, '自动转写的原文');
   assert.equal(completed.memo.status, 'draft');
+  assert.equal(completed.transcription.summaryStatus, 'completed');
+  assert.match(completed.memo.text, /^病例汇报：病例资料。/);
+  assert.equal(summaryCalls.length, 0, '已按框架生成的上游总结应直接使用');
   assert.equal(pending.length, 1);
 
   const second = await submitRecording('background-transcription-failure');
@@ -512,18 +559,34 @@ test('保存成功后后台转写，失败保留录音，优先保留手工原�
   assert.equal(preserved.memo.transcript, '教师手工填写的原文');
   assert.equal(preserved.memo.status, 'confirmed');
 
-  const fourth = await submitRecording('background-transcription-restart');
+  const combined = await submitRecording('background-transcription-combined', 2, 'other');
   await waitFor(() => pending[3]);
+  pending[3].resolve('第一段介绍目标');
+  await waitFor(() => pending[4]);
+  pending[4].resolve('第二段讨论效果');
+  const structured = await waitForStatus(staff, combined.record.id, 'completed');
+  assert.equal(structured.transcription.summaryStatus, 'completed');
+  assert.equal(structured.participants, '');
+  assert.match(structured.memo.transcript, /第一段介绍目标[\s\S]+第二段讨论效果/);
+  assert.equal(structured.memo.text, otherSummary.replaceAll('\n', '\n\n'));
+  const combinedCalls = summaryCalls.filter(messages => messages[1].content.includes('background-transcription-combined'));
+  assert.equal(combinedCalls.length, 1);
+  assert.match(combinedCalls[0][1].content, /第一段介绍目标[\s\S]+第二段讨论效果/);
+
+  const fourth = await submitRecording('background-transcription-restart');
+  await waitFor(() => pending[5]);
   await close(server);
-  pending[3].resolve('关闭前未保存的转写结果');
+  pending[5].resolve('关闭前未保存的转写结果');
   const restarted = await startServer({ ...options, port: 0, dataDirectory: directory, passwords });
   try {
     const reopened = client(restarted);
     await reopened.login('teacher1');
-    await waitFor(() => pending[4]);
-    pending[4].resolve('重启后自动保存的原文');
+    await waitFor(() => pending[6]);
+    pending[6].resolve('重启后自动保存的原文');
     const resumed = await waitForStatus(reopened, fourth.record.id, 'completed');
     assert.equal(resumed.memo.transcript, '重启后自动保存的原文');
+    assert.equal(resumed.transcription.summaryStatus, 'failed');
+    assert.equal(resumed.memo.text, '');
   } finally {
     await close(restarted);
   }

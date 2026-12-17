@@ -26,6 +26,7 @@ function fixture(t) {
   const staffSession = data.login('teacher1', passwords['teacher1']);
   const admin = adminSession.user;
   const staff = staffSession.user;
+  data.saveUploadSettings(admin,require('./support/materials'));
   const authorize = actor => {
     const user = data.read().users.find(item => item.id === actor?.id && item.active !== false);
     if (!user) throw Object.assign(new Error('请先登录。'), { status: 401 });

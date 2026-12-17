@@ -73,12 +73,13 @@ test('教务排班、科室上报、统计数据共享及重启恢复', async t 
   const wrong = await guest.send('POST', '/api/session', { json: { username: 'admin', password: 'wrong' } });
   assert.equal(wrong.status, 401);
   await admin.login('admin');
+  assert.equal((await admin.send('POST','/api/upload-settings',{json:require('./support/materials')})).status,200);
   await staff.login('teacher3');
   await other.login('teacher2');
 
-  const schedule = { type: 'teaching', deptId: 'pediatrics', weekday: 2, startDate: day };
-  assert.equal((await staff.send('POST', '/api/rules', { json: schedule })).status, 403);
-  assert.equal((await admin.send('POST', '/api/rules', { json: schedule })).status, 200);
+  const schedule = { type: 'teaching', deptId: 'pediatrics', dates: [day], repeat: 'once' };
+  assert.equal((await staff.send('POST', '/api/calendar-rules', { json: schedule })).status, 403);
+  assert.equal((await admin.send('POST', '/api/calendar-rules', { json: schedule })).status, 200);
   const staffSnapshot = await (await staff.send('GET', '/api/state')).json();
   assert.ok(staffSnapshot.tasks.every(task => task.deptId === 'pediatrics'));
   const task = staffSnapshot.tasks.find(item => item.type === 'teaching' && item.date === day);
@@ -99,7 +100,7 @@ test('教务排班、科室上报、统计数据共享及重启恢复', async t 
     taskId: task.id,
     date: day,
     teacherId: 'teacher3',
-    topic: '儿科查房联调记录',
+    topic: '儿科查房联调记录', notes:'教师演示与讲解',
     requestId: 'pediatrics-2026-11-17',
     attachments: [{ id: attachment.id }]
   };

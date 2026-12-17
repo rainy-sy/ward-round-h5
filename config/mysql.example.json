@@ -1,0 +1,7 @@
+{
+  "host": "127.0.0.1",
+  "port": 3306,
+  "database": "ward_round",
+  "user": "ward_round_app",
+  "password": ""
+}

@@ -5,7 +5,6 @@ const { mkdtemp, realpath, rm } = require('node:fs/promises');
 const { tmpdir } = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
-const { activityPlanProgress, create } = require('../demo/store');
 const { startServer } = require('../server');
 
 function client(server, username, password) {
@@ -21,6 +20,12 @@ function client(server, username, password) {
 
   return {
     send,
+    async image(){
+      const response=await fetch(baseUrl+'/api/attachments',{method:'POST',headers:{Cookie:cookie,'Content-Type':'image/png',
+        'X-Teacher-Id':username,'X-Filename':'event.png'},body:require('./support/png.cjs')()});
+      assert.equal(response.status,201,await response.clone().text());
+      return {id:(await response.json()).id};
+    },
     async login() {
       const response = await send('POST', '/api/session', { username, password });
       assert.equal(response.status, 200);
@@ -36,7 +41,7 @@ async function value(request, status = 200) {
   return result;
 }
 
-test('临时任务按科室派发、代报去重并计入活动目标', async t => {
+test('其他教学活动从自主登记提交，重复请求幂等且科室隔离', async t => {
   const tempRoot = await realpath(tmpdir());
   const directory = await mkdtemp(path.join(tempRoot, 'ward-round-temporary-test-'));
   let server;
@@ -51,85 +56,28 @@ test('临时任务按科室派发、代报去重并计入活动目标', async t 
   });
   let now = '2026-11-23T18:00:00+08:00';
   const clock = () => new Date(now);
-  server = await startServer({ port: 0, dataDirectory: directory, clock });
+  const password = 'synthetic-test-password';
+  const passwords = { admin: password, teacher1: password, teacher2: password };
+  server = await startServer({ port: 0, dataDirectory: directory, clock, passwords });
 
-  const admin = client(server, 'admin', '123456');
-  const reporter = client(server, 'teacher1', '123456');
-  const other = client(server, 'teacher2', '123456');
+  const admin = client(server, 'admin', password);
+  const reporter = client(server, 'teacher1', password);
+  const other = client(server, 'teacher2', password);
   await Promise.all([admin.login(), reporter.login(), other.login()]);
-  await value(admin.send('POST', '/api/users', {
-    username: 'acting-teacher', name: '张老师', role: 'staff', deptId: 'medicine', password: 'acting-teacher-test',
-    applicationIds: ['teaching']
-  }));
-  const teacher = client(server, 'acting-teacher', 'acting-teacher-test');
-  await teacher.login();
-  const deptId = 'medicine';
-  const activityTypeId = 'activity-default-2';
-  const date = '2026-11-23';
-  const taskFields = { deptId, activityTypeId, date, title: '病例讨论', note: '会后提交要点。' };
-  await value(admin.send('POST', '/api/activity-plans', {
-    deptId, activityTypeId, from: '2026-11-01', to: '2026-11-30', target: 2
-  }));
-  await value(reporter.send('POST', '/api/temporary-tasks', taskFields), 403);
-  const task = await value(admin.send('POST', '/api/temporary-tasks', taskFields));
-  const future = await value(admin.send('POST', '/api/temporary-tasks', { ...taskFields, date: '2026-12-08', title: '后续病例讨论' }));
-  const report = {
-    type: 'other', taskId: task.id, activityTypeId, date, teacherId: 'acting-teacher', topic: '病例讨论纪要',
-    participants: '李老师、王老师', requestId: 'case-discussion-1', memo: { transcript: ' 录音原文 ', text: '纪要', status: 'draft' }
-  };
-  const scope = '/api/state?scoped=1&from=2026-11-23&to=2026-11-23';
-  const localStatus = create({}, clock);
-  const staffScope = await value(reporter.send('GET', scope));
-  assert.equal(localStatus.status(staffScope.tasks.find(item => item.id === task.id), staffScope), 'due');
-  assert.equal((await value(other.send('GET', scope))).tasks.some(item => item.id === task.id), false);
-  assert.equal((await value(teacher.send('GET', scope))).tasks.some(item => item.id === task.id), false);
-  assert.equal((await value(reporter.send('GET', scope + '&manageTemporary=1'))).tasks.some(item => item.id === future.id), false);
-  assert.equal((await value(admin.send('GET', scope + '&manageTemporary=1'))).tasks.some(item => item.id === future.id), true);
-  await value(admin.send('POST', '/api/activity-types', { id: activityTypeId, active: false }), 409);
-  await value(other.send('POST', '/api/records', report), 403);
-  await value(teacher.send('POST', '/api/records', report), 403);
-  await value(reporter.send('POST', '/api/records', { ...report, activityTypeId: 'activity-default-1' }), 400);
-  await value(reporter.send('POST', '/api/records', { ...report, date: '2026-11-22' }), 400);
-  await value(reporter.send('POST', '/api/records', { ...report, taskId: future.id, date: future.date }), 400);
-
-  const [record, retried] = await Promise.all([1, 2].map(() => value(reporter.send('POST', '/api/records', report))));
-  assert.equal(record.id, retried.id);
-  assert.equal(record.teacherId, 'acting-teacher');
-  assert.equal(record.userId, 'teacher1');
-  assert.equal(record.completion, 'done');
-  assert.equal(record.memo.transcript, '录音原文');
-  assert.equal(record.memo.status, 'draft');
-  await value(reporter.send('POST', '/api/records', { ...report, requestId: 'independent-submit' }), 409);
-  await value(reporter.send('PATCH', '/api/records/' + record.id, { reason: '核对日期', date: '2026-11-22' }), 400);
-  await value(reporter.send('PATCH', '/api/records/' + record.id, { reason: '核对活动类型', activityTypeId: 'activity-default-1' }), 400);
-  await value(admin.send('POST', '/api/temporary-tasks', { id: task.id, title: '不应改写' }), 409);
-  await value(admin.send('POST', '/api/temporary-tasks', { id: task.id, cancel: true }), 409);
-
-  const completed = await value(admin.send('GET', scope));
-  assert.equal(completed.records.filter(item => item.taskId === task.id).length, 1);
-  assert.equal(localStatus.status(task, completed), 'done');
-  assert.equal(activityPlanProgress(completed.activityPlans, completed.records).completed, 1);
-  const direct = await value(reporter.send('POST', '/api/records', { ...report, taskId: undefined,
-    topic: '同日第二场病例讨论', requestId: 'independent-activity' }));
-  assert.equal(direct.taskId, null);
-  const withDirect = await value(admin.send('GET', scope));
-  assert.equal(activityPlanProgress(withDirect.activityPlans, withDirect.records).completed, 2);
-  assert.equal(withDirect.records.filter(item => item.taskId === task.id).length, 1);
-
-  const edited = await value(admin.send('POST', '/api/temporary-tasks', { id: future.id, date, title: '发现一项新讨论' }));
-  assert.equal(edited.date, date);
-  const cancelled = await value(admin.send('POST', '/api/temporary-tasks', { id: future.id, cancel: true }));
-  assert.equal(localStatus.status(cancelled, withDirect), 'cancelled');
-  assert.equal((await value(admin.send('POST', '/api/temporary-tasks', { id: future.id, cancel: true }))).cancelledAt, cancelled.cancelledAt);
-  await value(reporter.send('POST', '/api/records', { ...report, taskId: future.id, requestId: 'cancelled-submit' }), 409);
-
-  const late = await value(admin.send('POST', '/api/temporary-tasks', { ...taskFields, title: '补报场景' }));
-  now = '2026-11-24T00:01:00+08:00';
-  assert.equal(localStatus.status(late, withDirect), 'overdue');
-  const lateRecord = await value(reporter.send('POST', '/api/records', { ...report, taskId: late.id,
-    topic: '临时派发的补报讨论', requestId: 'late-submit' }));
-  assert.equal(lateRecord.completion, 'late');
-  const details = await value(reporter.send('GET', '/api/state?scoped=1&from=2026-11-24&to=2026-11-24&recordId=' + lateRecord.id));
-  assert.equal(details.tasks.find(item => item.id === late.id)?.source, 'temporary');
-  assert.equal(localStatus.status(late, details), 'late');
+  const body={type:'other',deptId:'medicine',activityTypeId:'activity-default-2',date:'2026-11-23',
+    teacherId:'teacher1',topic:'病例讨论纪要',participants:'参与人员',notes:'讨论要点',requestId:'case-1'};
+  await value(admin.send('POST','/api/temporary-tasks',body),410);
+  await value(admin.send('POST','/api/activity-plans',body),410);
+  await value(reporter.send('POST','/api/temporary-tasks',body),403);
+  await value(other.send('POST','/api/records',body),403);
+  const refs=[await reporter.image()];
+  await value(reporter.send('POST','/api/records',{...body,taskId:'retired-task',attachments:refs}),404);
+  const record=await value(reporter.send('POST','/api/records',{...body,attachments:refs}));
+  assert.equal(record.taskId,null);
+  const repeated=await value(reporter.send('POST','/api/records',{...body,attachments:refs}));
+  assert.equal(repeated.id,record.id);
+  const state=await value(reporter.send('GET','/api/state'));
+  assert.equal(state.records.filter(r=>r.type==='other').length,1);
+  assert.ok(!state.tasks.some(t=>t.type==='other'));
+  await value(other.send('GET','/api/records/'+record.id),404);
 });

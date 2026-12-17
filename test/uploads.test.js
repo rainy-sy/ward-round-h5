@@ -101,7 +101,7 @@ function frontend(f, { storage = new Map(), user = actor, interruptPart, stallCo
     },
     dispatchEvent: (event) => { events.push(event.type); }
   };
-  vm.runInNewContext(readFileSync(path.join(__dirname, '../demo/uploads.js'), 'utf8'), globals);
+  vm.runInNewContext(readFileSync(path.join(__dirname, '../web/uploads.js'), 'utf8'), globals);
   return { api: globals.RoundUploads, calls, events, storage, setUser: (value) => { currentUser = value; } };
 }
 

@@ -1,17 +1,16 @@
 const http = require('node:http');
 const https = require('node:https');
 const { mkdirSync, readFileSync, createReadStream, statSync } = require('node:fs');
-const { readFile, mkdtemp, readdir, unlink, rmdir } = require('node:fs/promises');
+const { readFile, writeFile, mkdtemp, readdir, unlink, rmdir } = require('node:fs/promises');
 const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
 const { tmpdir } = require('node:os');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
-const { today, weekStart, addDays } = require('./demo/store');
+const { today, weekStart, addDays, summarySections, memoLimits, types } = require('./web/store');
 const { createData } = require('./backend/data');
-const { createMedia } = require('./backend/media');
-const { buildWorkbook, buildRecordHtml, buildRecordPdfHtml, buildRecordArchive } = require('./backend/export');
-const { renderPdf } = require('./backend/pdf');
+const { createMedia, isPreviewAudio } = require('./backend/media');
+const { buildWorkbook } = require('./backend/export');
 const { createUploads } = require('./backend/uploads');
 const { createBackups } = require('./backend/backup');
 const { createReminderScheduler } = require('./backend/scheduler');
@@ -21,8 +20,9 @@ const { createDingtalkDelivery } = require('./backend/dingtalk-delivery');
 const { createDingtalkAuth } = require('./backend/dingtalk-auth');
 
 const cookieName = 'ward_round_session';
-const uiDirectory = path.join(__dirname, 'demo');
+const uiDirectory = path.join(__dirname, 'web');
 const staticFiles = {
+  '/planning.js':'planning.js', '/planning.css':'planning.css',
   '/': 'index.html',
   '/index.html': 'index.html',
   '/app.css': 'app.css',
@@ -199,37 +199,27 @@ function recordsPage(state, query) {
     if (record.voidedAt && query.get('includeVoided') !== '1') return false;
     if ((from && record.date < from) || (to && record.date > to)) return false;
     return ['type', 'deptId', 'teacherId', 'activityTypeId'].every(key =>
-      !query.get(key) || record[key] === query.get(key));
+      !query.get(key) || record[key] === query.get(key) || (key==='teacherId' && record.coTeachers?.some(t=>t.id===query.get(key))));
   }).sort((first, second) => second.submittedAt.localeCompare(first.submittedAt) || second.id.localeCompare(first.id));
   return { records: selected.slice((page - 1) * pageSize, page * pageSize), total: selected.length, page, pageSize };
 }
 
-function scopedState(state, query, actor) {
+function scopedState(state, query) {
   const { from, to } = dateRange(query);
   const explicitRecord = state.records.find(record => record.id === query.get('recordId'));
   const explicitTaskId = query.get('taskId') || explicitRecord?.taskId;
-  const authorizedTasks = new Set((state.lateGrants || []).filter(grant =>
-    !grant.usedAt && Date.parse(grant.expiresAt) > Date.parse(state.asOf)).map(grant => grant.taskId));
-  const manageTemporary = actor.role === 'admin' && query.get('manageTemporary') === '1';
-  const workbench = query.get('workbench') === '1';
-  const submittedTasks = workbench ? new Set(state.records.filter(record => record.taskId && !record.voidedAt)
-    .map(record => record.taskId)) : undefined;
-  const tasks = state.tasks.filter(task => task.id === explicitTaskId || authorizedTasks.has(task.id)
-    || (manageTemporary && task.source === 'temporary')
-    || (workbench && task.source === 'temporary' && !task.cancelledAt && !submittedTasks.has(task.id))
-    || ((!to || (task.startDate || task.date) <= to) && (!from || (task.endDate || task.date) >= from)));
-  const taskIds = new Set(tasks.map(task => task.id));
-  const weeks = new Set(tasks.filter(task => task.type === 'bedside').map(task => task.deptId + ':' + task.week));
-  const records = state.records.filter(record => record.id === explicitRecord?.id || taskIds.has(record.taskId)
-    || ((!from || record.date >= from) && (!to || record.date <= to))
-    || (record.type === 'bedside' && weeks.has(record.deptId + ':' + record.week)));
+  const inRange=date=>(!from || date>=from) && (!to || date<=to);
+  const tasks=state.tasks.filter(task=>task.id===explicitTaskId || inRange(task.date));
+  const taskIds=new Set(tasks.map(task=>task.id));
+  const records=state.records.filter(record=>record.id===explicitRecord?.id || taskIds.has(record.taskId) || inRange(record.date));
   return { ...state, tasks, records };
 }
 
 function requestHandler(data, media, network) {
   const loginAttempts = new Map();
   const permitted = user => user && (!network.allowedUsers || network.allowedUsers.includes(user.id)) ? user : null;
-  data.db.exec('CREATE TABLE IF NOT EXISTS upload_receipts(upload_id TEXT PRIMARY KEY, attachment_id TEXT NOT NULL, metadata_json TEXT NOT NULL) STRICT');
+  if (data.db.dialect !== 'mysql') data.db.exec('CREATE TABLE IF NOT EXISTS upload_receipts(upload_id TEXT PRIMARY KEY, attachment_id TEXT NOT NULL, metadata_json TEXT NOT NULL) STRICT');
+  const watermarks = require('./backend/watermarks').createWatermarks(data,media);
   function attachmentInput(actor, input) {
     data.authorizeUpload(actor);
     const deptId = input.deptId || actor.deptId;
@@ -241,10 +231,19 @@ function requestHandler(data, media, network) {
     if (input.recordId && !record) throw fault(404, '找不到可更正的记录。');
     const teacher = state.teachers.find(item => item.id === input.teacherId && item.deptId === deptId && item.active !== false);
     const teacherName = (record && record.teacherId === input.teacherId ? record.teacherName : '') || teacher?.name;
-    if (/^(image|video)\//.test(input.type) && !teacherName) throw fault(400, '请先选择有效的带教教师再上传图片或视频。');
+    const visual = /^(image|video)\//.test(input.type);
+    if (visual && !state.allowAlbum && !input.capture) throw fault(400, '当前只允许现场拍摄图片或视频。');
+    if (visual && !teacherName && !input.deferWatermark) throw fault(400, '请先选择有效的带教教师再上传图片或视频。');
     const moment = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', dateStyle: 'short', timeStyle: 'medium', hourCycle: 'h23' })
       .format(new Date(network.clock()));
+    if (visual && input.deferWatermark) return {...input,deptId,watermark:undefined,
+      stamp:{at:moment,by:actor.name,department:department.name}};
     return { ...input, deptId, watermark: teacherName ? [teacherName, '上传时间 ' + moment, actor.name, department.name].join('\n') : undefined };
+  }
+  function discardUnused(actor,id) {
+    const removed=media.discard(actor,id,data.read());
+    if (removed) data.mediaTransaction(s=>{if(s.watermarks) delete s.watermarks[id];});
+    return removed;
   }
   function readableAttachment(actor, id, state) {
     const file = media.get(actor, id, state);
@@ -303,22 +302,39 @@ function requestHandler(data, media, network) {
       const snapshot = data.read();
       const record = snapshot.records.find(item => item.transcription?.status === 'queued');
       if (!record) return;
-      const parts = [];
+      const ids = record.transcription.attachmentIds || [record.transcription.attachmentId];
+      const transcripts = [];
+      const failedIds = [];
+      let providerSummary;
+      let summary;
+      let summaryStatus;
       if (!record.voidedAt && !record.memo?.transcript && record.memo?.status !== 'confirmed') {
-        for (const id of record.transcription.attachmentIds || [record.transcription.attachmentId]) {
+        for (const [index, id] of ids.entries()) {
           if (transcriptionClosed) return;
-          let result;
           try {
             const attachment = media.get({ id: record.userId, deptId: record.deptId }, id, snapshot);
-            result = await transcribeAttachment(attachment);
-            if (!result.summary && !record.memo?.text && network.integrations.status().summarize?.configured) {
-              result.summary = (await network.integrations.summarize(record.topic, result.transcript)).text;
-            }
-          } catch { /* An unavailable service must not discard audio or an already returned transcript. */ }
-          parts.push(result);
+            const result = await transcribeAttachment(attachment);
+            transcripts.push((ids.length > 1 ? '录音 ' + (index + 1) + '\n' : '') + result.transcript);
+            if (ids.length === 1) providerSummary = result.summary;
+          } catch { failedIds.push(id); }
         }
       }
-      if (!transcriptionClosed) data.finishTranscription(record, parts);
+      const transcript = transcripts.join('\n\n');
+      if (!transcriptionClosed && transcript && transcript.length <= memoLimits.transcript && !record.memo?.text) {
+        let sections = summarySections(record.type, providerSummary);
+        if (!sections && network.integrations.status().summarize?.configured) {
+          try {
+            const result = await network.integrations.summarize(record.topic, transcript, record.type);
+            sections = summarySections(record.type, result.text);
+          } catch { /* The transcript remains usable when the summary service fails. */ }
+          if (!sections) summaryStatus = 'failed';
+        }
+        if (sections) {
+          summary = sections.map(({ heading, content }) => heading + '：' + content).join('\n\n');
+          summaryStatus = 'completed';
+        } else if (!summaryStatus) summaryStatus = 'unavailable';
+      }
+      if (!transcriptionClosed) data.finishTranscription(record, { transcript, summary, summaryStatus, failedIds });
     }
   }
   const uploads = createUploads({ directory: path.join(network.dataDirectory, 'uploads'), save(actor, meta, bytes) {
@@ -328,6 +344,7 @@ function requestHandler(data, media, network) {
     data.db.exec('BEGIN IMMEDIATE');
     try {
       const attachment = media.save(actor, input);
+      if (input.stamp) watermarks.defer(attachment.id,input.stamp);
       data.db.prepare('INSERT INTO upload_receipts VALUES(?,?,?)').run(meta.uploadId, attachment.id, JSON.stringify(attachment));
       data.db.exec('COMMIT'); return attachment;
     } catch (error) { if (data.db.isTransaction) data.db.exec('ROLLBACK'); throw error; }
@@ -362,6 +379,7 @@ function requestHandler(data, media, network) {
     onError: error => console.error('自动检查提醒失败：' + error.message)
   });
   network.closeServices = () => {
+    watermarks.close();
     transcriptionClosed = true;
     scheduler.close();
     clearInterval(backupTimer);
@@ -369,6 +387,7 @@ function requestHandler(data, media, network) {
   };
   network.startServices = async () => {
     scheduleTranscription();
+    watermarks.schedule();
     await scheduler.start();
     if (!backupInterval) return;
     checkBackup();
@@ -421,7 +440,25 @@ function requestHandler(data, media, network) {
       if (method === 'GET' && route === '/api/integrations/status') {
         const status = network.integrations.status();
         status.notifyUser = network.delivery.status();
+        if(network.delivery.identityConfig)status.mobile=network.delivery.identityConfig;
         return json(response, 200, status);
+      }
+      if (method==='GET' && route==='/api/integrations/dingtalk/sdk' && network.delivery.identityConfig && process.env.WARD_ROUND_DINGTALK_SDK_PATH) {
+        const sdk=await readFile(process.env.WARD_ROUND_DINGTALK_SDK_PATH);
+        response.writeHead(200,{'Content-Type':'text/javascript;charset=utf-8'});return response.end(sdk);
+      }
+      if(method==='POST' && route==='/api/integrations/dingtalk/mobile'){
+        checkLoginRate(request);
+        if(!network.delivery.identityConfig) throw fault(503,'钉钉免登尚未配置。');
+        const {code}=await readJson(request,4096);
+        const id=await network.delivery.employee(code);
+        const session=data.loginByEmployee(id);
+        if(!session)throw fault(403,'当前钉钉成员尚未加入教学名册。');
+        if(!permitted(session.user)){data.logout(session.token);throw fault(403,'此账号未开通当前访问入口。');}
+        if(token)data.logout(token);
+        setSession(response,session.token,network.secure);
+        loginAttempts.delete(request.socket.remoteAddress);
+        return json(response,200,{user:session.user});
       }
       if (method === 'GET' && route === '/api/integrations/dingtalk/auth-url') {
         const result = network.integrations.authUrl();
@@ -477,9 +514,47 @@ function requestHandler(data, media, network) {
 
       // AI 纪要草稿：未配置模型时自动退回本地规则，前端无需分支。
       if (method === 'POST' && route === '/api/integrations/summarize') {
-        const { topic, transcript } = await readJson(request, 768 * 1024);
-        const result = await network.integrations.summarize(topic, transcript);
+        const { topic, transcript, type } = await readJson(request, 768 * 1024);
+        const result = await network.integrations.summarize(topic, transcript,type);
         return json(response, 200, result);
+      }
+      // 上报页仅预览纪要，不在这里创建记录，也不保存上传的录音。
+      if (method === 'POST' && route === '/api/integrations/recording-preview') {
+        const type = url.searchParams.get('type');
+        if (!types.includes(type)) throw fault(400, '请选择有效的活动类型。');
+        data.authorizeRecordingPreview(actor, type);
+        if (!transcriptionConfigured) throw fault(409, '转写服务尚未配置。');
+        const mime = (request.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
+        if (!mime.startsWith('audio/')) throw fault(415, '只支持录音。');
+        const bytes = await readBytes(request, 50 * megabyte);
+        if (!isPreviewAudio(mime, bytes)) throw fault(415, '录音文件内容或格式无效。');
+        let result;
+        if (bytes.length <= maxTranscriptionBytes) {
+          result = await network.integrations.transcribe(new Blob([bytes], { type: mime }), mime);
+        } else {
+          const directory = await mkdtemp(path.join(tmpdir(), 'ward-preview-'));
+          const file = path.join(directory, 'recording');
+          try {
+            await writeFile(file, bytes);
+            result = await transcribeAttachment({ path: file, type: mime, size: bytes.length });
+          } finally {
+            try { await unlink(file); } catch (error) { if (error.code !== 'ENOENT') throw error; }
+            await rmdir(directory);
+          }
+        }
+        const transcript = result.transcript;
+        if (transcript.length > memoLimits.transcript) throw fault(422, '转写结果过长，请缩短录音后重试。');
+        let sections = summarySections(type, result.summary);
+        let summaryStatus = 'unavailable';
+        if (!sections && network.integrations.status().summarize?.configured) {
+          try {
+            const summary = await network.integrations.summarize('', transcript, type);
+            sections = summarySections(type, summary.text);
+          } catch { /* 转写成功时保留原文，即使总结服务失败。 */ }
+          summaryStatus = 'failed';
+        }
+        const summary = sections?.map(({ heading, content }) => heading + '：' + content).join('\n\n');
+        return json(response, 200, { transcript, ...(summary?.length <= memoLimits.text ? { summary, summaryStatus:'completed' } : { summaryStatus }) });
       }
       // 录音转写：直接读已上传的音频附件，避免二次上传。
       if (method === 'POST' && route === '/api/integrations/transcribe') {
@@ -513,70 +588,97 @@ function requestHandler(data, media, network) {
           query.set('from', yesterday < monday ? yesterday : monday);
           query.set('to', addDays(businessDate, 7));
         }
-        const state = data.state(actor, query.get('from') || undefined, query.get('to') || undefined);
+        const state = data.state(actor, query.get('from') || undefined, query.get('to') || undefined,query.get('statsType'));
+        state.canSendExcel=Boolean(network.delivery.configured && data.dingtalkNotificationRecipient(actor.id));
         if (actor.role === 'admin') state.reminderScheduler = scheduler.snapshot();
-        if (query.get('recordId')) state.transcriptionConfigured = transcriptionConfigured;
-        return json(response, 200, query.get('scoped') === '1' ? scopedState(state, query, actor) : state);
+        state.transcriptionConfigured = transcriptionConfigured;
+        return json(response, 200, query.get('scoped') === '1' ? scopedState(state, query) : state);
       }
       if (method === 'GET' && route === '/api/records') {
         const range = dateRange(url.searchParams);
         return json(response, 200, recordsPage(data.state(actor, range.from, range.to), url.searchParams));
       }
-      if (method === 'POST' && route === '/api/users') {
-        return json(response, 200, data.saveUser(actor, await readJson(request)));
+      if (method==='POST' && route==='/api/calendar-rules') {
+        const result=data.calendarRules(actor,await readJson(request));
+        if (network.delivery?.configured) data.deliverReminders(actor,network.delivery).catch(e=>console.error('通知处理失败',e.message));
+        return json(response,200,result);
       }
-      const catalogRoutes = { '/api/departments': 'saveDepartment', '/api/teachers': 'saveTeacher',
-        '/api/activity-plans': 'saveActivityPlan', '/api/applications': 'saveApplication', '/api/temporary-tasks': 'saveTemporaryTask' };
+      if(method==='POST' && route==='/api/goals') return json(response,200,data.saveGoals(actor,await readJson(request)));
+      if (method==='POST' && route==='/api/upload-settings') {
+        const body=await readJson(request);
+        if (!body || typeof body!=='object' || Array.isArray(body)) throw fault(400,'请提交有效的上传设置。');
+        const {allowAlbum,watermarkFields}=body;
+        return json(response,200,data.saveUploadSettings(actor,{allowAlbum,watermarkFields}));
+      }
+      if (route==='/api/directory/teachers' && ['GET','POST'].includes(method)) {
+        data.authorizeAdmin(actor);
+        const selection=method==='POST'?await readJson(request):undefined;
+        if(method==='POST' && !selection) throw fault(400,'请选择需要添加的教师。');
+        const {directory,mock}=await require('./backend/directory').readDirectory();
+        return json(response,200,{...data.directoryTeachers(actor,directory,selection,mock),mock});
+      }
+      if (method==='POST' && route==='/api/directory/sync') {
+        data.authorizeAdmin(actor);
+        const {digest} = await readJson(request);
+        const {directory,mock}=await require('./backend/directory').readDirectory();
+        const preview=data.syncDirectory(actor,directory,false,true,mock);
+        const hash=require('node:crypto').createHash('sha256').update(JSON.stringify({directory,preview})).digest('hex');
+        if(!digest) return json(response,200,{...preview,digest:hash,mock});
+        if(hash!==digest) throw fault(409,'组织资料已变更，请重新预览。');
+        return json(response,200,data.syncDirectory(actor,directory,true,true,mock));
+      }
+      if (method==='POST' && route==='/api/drafts') {
+        const body=await readJson(request, 1024 * 1024);
+        const old=data.read().drafts?.find(d=>d.id===body.id && d.userId===actor.id);
+        const draft=data.saveDraft(actor,body,media.canonicalize);
+        for (const ref of old?.attachments || []) if(!draft.attachments.some(a=>a.id===ref.id)) discardUnused(actor,ref.id);
+        return json(response,200,draft);
+      }
+      const draftMatch=/^\/api\/drafts\/([a-f0-9-]+)$/.exec(route);
+      if (method==='DELETE' && draftMatch) {
+        const refs=data.deleteDraft(actor,draftMatch[1],Number(url.searchParams.get('version')));
+        for(const ref of refs) discardUnused(actor,ref.id);
+        return json(response,200,{deleted:true});
+      }
+      const retry=/^\/api\/watermarks\/([a-f0-9-]+)$/.exec(route);
+      if (method==='POST' && retry) {
+        watermarks.retry(actor,retry[1]);
+        return json(response,200,{queued:true});
+      }
+      if(method==='POST' && route==='/api/member-settings') return json(response,200,data.changeMember(actor,await readJson(request)));
+      if (method==='POST' && ['/api/users','/api/teachers'].includes(route)) {
+        data.authorizeAdmin(actor);
+        throw fault(410,'请从钉钉通讯录添加人员。职称和管理员请在人员管理中设置。');
+      }
+      const catalogRoutes = { '/api/departments': 'saveDepartment',
+        '/api/applications': 'saveApplication' };
       if (method === 'POST' && Object.hasOwn(catalogRoutes, route)) {
         return json(response, 200, data[catalogRoutes[route]](actor, await readJson(request)));
       }
-      if (method === 'POST' && route === '/api/rules/batch') return json(response, 200, data.saveRules(actor, await readJson(request)));
-      if (method === 'GET' && route === '/api/exports/records.xlsx') {
+      if (method==='POST' && ['/api/rules/batch','/api/rules','/api/activity-plans','/api/temporary-tasks'].includes(route)) {
+        data.authorizeAdmin(actor);
+        throw fault(410,'请从日历选择教学查房或床头带教排班。');
+      }
+      if ((method === 'GET' && route === '/api/exports/records.xlsx') || (method==='POST' && route==='/api/exports/dingtalk')) {
         const { from, to } = dateRange(url.searchParams);
-        const state = data.state(actor, from, to);
+        const type=url.searchParams.get('type');
+        const state = data.state(actor, from, to,from && to ? type : undefined);
         const filters = Object.fromEntries(['type', 'from', 'to', 'deptId', 'teacherId', 'activityTypeId', 'sort', 'dir']
           .filter(key => url.searchParams.has(key)).map(key => [key, url.searchParams.get(key)]));
-        const bytes = buildWorkbook({ ...filters, state, asOf: state.asOf });
+        const origin=network.origin?.origin || ((network.secure?'https':'http')+'://'+request.headers.host);
+        const kind=url.searchParams.get('kind')==='summary'?'summary':'detail';
+        const bytes = buildWorkbook({ ...filters, kind, origin, state, asOf: state.asOf });
+        if(method==='POST'){
+          const recipient=data.dingtalkNotificationRecipient(actor.id);
+          if(!network.delivery.configured || !network.delivery.sendFile || !recipient)throw fault(409,'钉钉工作通知未配置或当前人员尚未绑定，可直接下载 Excel。');
+          const sent=await network.delivery.sendFile(recipient,bytes,'教学活动'+(kind==='summary'?'汇总':'明细')+'.xlsx');
+          return json(response,202,sent);
+        }
         response.writeHead(200, { 'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
           'Content-Disposition': 'attachment; filename="ward-round-records.xlsx"', 'Content-Length': bytes.length });
         return response.end(bytes);
       }
-      const exportMatch = /^\/api\/records\/([^/]+)\/export(\.pdf)?$/.exec(route);
-      if (method === 'GET' && exportMatch) {
-        const state = data.state(actor);
-        const record = state.records.find(item => item.id === decodeURIComponent(exportMatch[1]));
-        if (!record) throw fault(404, '找不到可访问的记录。');
-        if (exportMatch[2]) {
-          const photoUrls = new Map();
-          for (const ref of record.attachments || []) {
-            if (!ref.type?.startsWith('image/')) continue;
-            const file = media.get(actor, ref.id, state);
-            if (file?.type.startsWith('image/')) photoUrls.set(ref.id, pathToFileURL(file.path).href);
-          }
-          const bytes = await renderPdf(buildRecordPdfHtml({ record, state, photoUrls }));
-          response.writeHead(200, { 'Content-Type': 'application/pdf', 'Content-Disposition': 'attachment; filename="ward-round-record.pdf"', 'Content-Length': bytes.length });
-          return response.end(bytes);
-        }
-        const bytes = Buffer.from(buildRecordHtml({ record, state, baseUrl: network.origin?.origin || 'http://' + request.headers.host }));
-        response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Content-Disposition': 'attachment; filename="ward-round-record.html"', 'Content-Length': bytes.length });
-        return response.end(bytes);
-      }
-      const archiveMatch = /^\/api\/records\/([^/]+)\/archive$/.exec(route);
-      if (method === 'GET' && archiveMatch) {
-        const state = data.state(actor);
-        const record = state.records.find(item => item.id === decodeURIComponent(archiveMatch[1]));
-        if (!record) throw fault(404, '找不到可访问的记录。');
-        const files = (record.attachments || []).map(ref => {
-          const file = media.get(actor, ref.id, state);
-          if (!file) throw fault(404, '记录中的附件文件缺失，暂时无法完整归档。');
-          return file;
-        });
-        if (files.reduce((sum, file) => sum + file.size, 0) > 200 * megabyte) throw fault(413, '单条归档超过200 MB，请单独下载材料。');
-        const attachments = files.map(file => ({ ...file, bytes: readFileSync(file.path) }));
-        const bytes = buildRecordArchive({ record, state, attachments });
-        response.writeHead(200, { 'Content-Type': 'application/zip', 'Content-Disposition': 'attachment; filename="ward-round-record.zip"', 'Content-Length': bytes.length });
-        return response.end(bytes);
-      }
+      if (/^\/api\/records\/[^/]+\/(archive|export(?:\.pdf)?)$/.test(route)) throw fault(410,'请在数据统计中按权限导出。');
       if (method === 'GET' && route === '/api/audit') {
         return json(response, 200, { auditLogs: data.audit(actor) });
       }
@@ -594,6 +696,7 @@ function requestHandler(data, media, network) {
       if (backupMatch && backupMatch[2] === 'restore' && method === 'POST') {
         const input = await readJson(request);
         const result = backups.restore(permitted(data.authenticate(token)), decodeURIComponent(backupMatch[1]), input.confirmation);
+        watermarks.schedule();
         try { uploads.invalidate(); } catch (error) { console.error('数据已恢复，旧上传缓存清理失败：' + error.message); }
         json(response, 200, result);
         scheduleTranscription();
@@ -615,13 +718,6 @@ function requestHandler(data, media, network) {
         if (uploadMatch[3] !== undefined && method === 'PUT') return json(response, 200, uploads.putPart(actor, id, Number(uploadMatch[3]), await readBytes(request, 1024 * 1024)));
         if (uploadMatch[2] === 'complete' && method === 'POST') return json(response, 201, uploads.complete(actor, id));
       }
-      if (method === 'POST' && route === '/api/rules') {
-        return json(response, 200, data.saveRule(actor, await readJson(request)));
-      }
-      const ruleMatch = /^\/api\/rules\/([^/]+)$/.exec(route);
-      if (method === 'DELETE' && ruleMatch) {
-        return json(response, 200, data.disableRule(actor, decodeURIComponent(ruleMatch[1])));
-      }
       if (method === 'POST' && route === '/api/activity-types') {
         return json(response, 201, data.saveActivityType(actor, await readJson(request)));
       }
@@ -633,9 +729,10 @@ function requestHandler(data, media, network) {
         return json(response, 200, await scheduler.check(actor));
       }
       if (method === 'POST' && route === '/api/records') {
-        const record = data.submit(actor, await readJson(request), media.canonicalize, { autoTranscribe: transcriptionConfigured });
+        const report=await readJson(request, 1024 * 1024);
+        const record = data.submit(actor, report, media.canonicalize, { autoTranscribe: transcriptionConfigured });
         json(response, 200, record);
-        if (record.transcription?.status === 'queued') scheduleTranscription();
+        watermarks.schedule(); if (record.transcription?.status === 'queued') scheduleTranscription();
         return;
       }
       const recordMatch = /^\/api\/records\/([^/]+)$/.exec(route);
@@ -646,22 +743,10 @@ function requestHandler(data, media, network) {
           if (!record) throw fault(404, '找不到可访问的记录。');
           return json(response, 200, record);
         }
-        if (method === 'PATCH') {
-          const record = data.updateRecord(actor, id, await readJson(request), media.canonicalize,
-            { autoTranscribe: transcriptionConfigured });
-          json(response, 200, record);
-          if (record.transcription?.status === 'queued') scheduleTranscription();
-          return;
-        }
+        if (method==='PATCH' || method==='DELETE') throw fault(409,'已提交的记录不可更改。');
       }
-      const voidMatch = /^\/api\/records\/([^/]+)\/void$/.exec(route);
-      if (method === 'POST' && voidMatch) {
-        return json(response, 200, data.voidRecord(actor, decodeURIComponent(voidMatch[1]), await readJson(request)));
-      }
-      const authorizationMatch = /^\/api\/tasks\/([^/]+)\/late-authorization$/.exec(route);
-      if (method === 'POST' && authorizationMatch) {
-        return json(response, 200, data.authorizeLate(actor, decodeURIComponent(authorizationMatch[1]), await readJson(request)));
-      }
+      if (/^\/api\/records\/[^/]+\/void$/.test(route)) throw fault(409,'已提交的记录不可撤销。');
+      if (/^\/api\/tasks\/[^/]+\/late-authorization$/.test(route)) throw fault(410,'请直接从排班上报。');
       const memoMatch = /^\/api\/records\/([^/]+)\/memo$/.exec(route);
       if (method === 'PATCH' && memoMatch) {
         return json(response, 200, data.updateMemo(actor, decodeURIComponent(memoMatch[1]), await readJson(request, 1024 * 1024)));
@@ -682,7 +767,7 @@ function requestHandler(data, media, network) {
         const id = decodeURIComponent(attachmentMatch[1]);
         const state = data.read();
         if (method === 'DELETE') {
-          if (!media.discard(actor, id, state)) throw fault(404, '附件不存在或无法删除。');
+          if (!discardUnused(actor,id)) throw fault(404, '附件不存在或无法删除。');
           response.writeHead(204).end();
         } else {
           const attachment = readableAttachment(actor, id, state);
@@ -706,15 +791,6 @@ function requestHandler(data, media, network) {
   };
 }
 
-function localPasswords() {
-  return {
-    admin: process.env.WARD_ROUND_ADMIN_PASSWORD || '123456',
-    'teacher1': process.env.WARD_ROUND_MEDICINE_PASSWORD || '123456',
-    'teacher2': process.env.WARD_ROUND_SURGERY_PASSWORD || '123456',
-    'teacher3': process.env.WARD_ROUND_PEDIATRICS_PASSWORD || '123456'
-  };
-}
-
 function validateEntryAccounts(data, network, restoring = false) {
   const reject = message => {
     throw restoring ? fault(409, message) : new Error(message);
@@ -733,13 +809,13 @@ function validateEntryAccounts(data, network, restoring = false) {
       reject('备份中的访问名单没有可用的教务管理员。请在本机管理入口核对账号后再恢复。');
     }
   }
-  if (network.external && !network.allowDemoPassword && data.hasDefaultCredentials(network.allowedUsers)) {
+  if ((network.external || network.requireIndividualPasswords) && data.hasDefaultCredentials(network.allowedUsers)) {
     reject(restoring ? '备份仍含启用的演示默认密码。请在本机管理入口恢复并重置密码后重新创建备份。'
       : '当前数据库仍有启用的演示默认密码。请先在本机管理页面重置密码或停用对应账号。');
   }
 }
 
-function networkConfiguration({ host, publicOrigin, tlsKey, tlsCert, allowDemoPassword = false }) {
+function networkConfiguration({ host, publicOrigin, tlsKey, tlsCert }) {
   if (!['127.0.0.1', '0.0.0.0'].includes(host)) {
     throw new Error('WARD_ROUND_HOST 可配置为 127.0.0.1 或 0.0.0.0。');
   }
@@ -759,7 +835,7 @@ function networkConfiguration({ host, publicOrigin, tlsKey, tlsCert, allowDemoPa
   }
   const external = host !== '127.0.0.1' || (origin && !['127.0.0.1', 'localhost'].includes(origin.hostname));
   return {
-    host, origin, external: Boolean(external), allowDemoPassword: Boolean(allowDemoPassword),
+    host, origin, external: Boolean(external),
     secure: Boolean(tlsKey) || origin?.protocol === 'https:',
     tls: tlsKey ? { key: readFileSync(tlsKey), cert: readFileSync(tlsCert) } : null
   };
@@ -791,16 +867,17 @@ function closeListener(listener) {
 }
 
 async function startServer({
+  mysql = require('./backend/mysql').mysqlConfig(),
   port = Number(process.env.WARD_ROUND_PORT ?? 8787),
   dataDirectory = process.env.WARD_ROUND_DATA_DIR || path.join(__dirname, '.ward-round-data'),
-  passwords = localPasswords(),
+  passwords,
+  initialState,
+  requireIndividualPasswords = false,
   clock,
   host = process.env.WARD_ROUND_HOST || '127.0.0.1',
   publicOrigin = process.env.WARD_ROUND_PUBLIC_ORIGIN,
   tlsKey = process.env.WARD_ROUND_TLS_KEY,
   tlsCert = process.env.WARD_ROUND_TLS_CERT,
-  allowDemoPassword = process.env.WARD_ROUND_ALLOW_DEMO_PASSWORD === '1',
-  lateGrantHours = Number(process.env.WARD_ROUND_LATE_GRANT_HOURS || 48),
   reminderIntervalMs = Number(process.env.WARD_ROUND_REMINDER_INTERVAL_MS ?? 60000),
   httpRedirectPorts = process.env.WARD_ROUND_HTTP_REDIRECT_PORTS || [],
   allowedUsers = process.env.WARD_ROUND_ALLOWED_USERS?.split(',').map(value => value.trim()).filter(Boolean),
@@ -810,7 +887,8 @@ async function startServer({
   dingtalkAuth = createDingtalkAuth({ clock: clock || (() => new Date()) })
 } = {}) {
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error('无效的端口。');
-  const network = networkConfiguration({ host, publicOrigin, tlsKey, tlsCert, allowDemoPassword });
+  const network = networkConfiguration({ host, publicOrigin, tlsKey, tlsCert });
+  network.requireIndividualPasswords = requireIndividualPasswords;
   const redirectPorts = redirectConfiguration(httpRedirectPorts, network, port);
   network.dataDirectory = dataDirectory;
   network.clock = clock || (() => new Date());
@@ -819,7 +897,7 @@ async function startServer({
   network.delivery = delivery;
   network.dingtalkAuth = dingtalkAuth;
   mkdirSync(dataDirectory, { recursive: true });
-  const data = createData({ databasePath: path.join(dataDirectory, 'ward-round.sqlite'), passwords, clock, lateGrantHours });
+  const data = createData({ databasePath: path.join(dataDirectory, 'ward-round.sqlite'), mysql, passwords, clock, initialState });
   let media;
   let server;
   const redirectServers = [];
@@ -881,13 +959,11 @@ async function startServer({
   return server;
 }
 
+module.exports = { startServer, networkConfiguration };
+
 if (require.main === module) {
-  startServer().then(server => {
-    console.log(`教学查房联调版 ${server.wardRoundUrl}/`);
-  }).catch(error => {
+  require('./scripts/start-production.cjs').main().catch(error => {
     console.error(error.message);
     process.exitCode = 1;
   });
 }
-
-module.exports = { startServer, networkConfiguration };

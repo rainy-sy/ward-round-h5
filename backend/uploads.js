@@ -185,7 +185,8 @@ function createUploads({ directory, save, clock = () => Date.now() }) {
     const session = {
       id, ownerId: actor.id, partCount: Math.ceil(input.size / partSize),
       expiresAt: new Date(now() + lifetime).toISOString(),
-      meta: { name, type, size: input.size, sha256: input.sha256.toLowerCase(), deptId,
+      meta: { name, type, ...(input.deferWatermark === true ? {deferWatermark:true} : {}),
+        ...(input.capture === true ? {capture:true} : {}), size: input.size, sha256: input.sha256.toLowerCase(), deptId,
         ...(input.recordId === undefined ? {} : { recordId: input.recordId }),
         ...(input.teacherId === undefined ? {} : { teacherId: input.teacherId }) }
     };

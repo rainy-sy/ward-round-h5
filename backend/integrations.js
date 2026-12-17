@@ -198,12 +198,14 @@ function createIntegrations({
     return result?.text;
   }
 
-  async function summarize(topic, transcript) {
+  async function summarize(topic, transcript, type) {
     const subject = text(topic);
     const raw = text(transcript);
     if (!subject && !raw) fail(400, '请先填写主题或原文。');
-    if (!ready.summarize) return { text: ruleDraft(subject, raw), source: 'rule' };
-    const system = '你是医院教学查房纪要助手。根据讨论原文整理成结构化纪要，包含教学主题、讨论要点和后续安排。只输出纪要正文，不要解释。';
+    const store = require('../web/store');
+    const framework = store.types.includes(type) ? store.summaryFramework(type) : null;
+    if (!ready.summarize) return { text: framework ? store.outlineDraft(type,subject,raw) : ruleDraft(subject,raw), source:'rule' };
+    const system = framework ? '根据原文生成'+framework.title+'。依次使用这些小标题：'+framework.parts.join('、')+'。每项单独一行，使用“小标题：正文”的格式，不加总标题或编号。只使用原文中的信息，未提及写“未提及”，不得推测或自行给出诊疗建议。' : '你是医院教学查房纪要助手。根据讨论原文整理成结构化纪要，包含教学主题、讨论要点和后续安排。只输出纪要正文，不要解释。';
     const result = await request(config.summarize.url, {
       method: 'POST',
       headers: {

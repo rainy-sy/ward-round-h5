@@ -180,7 +180,8 @@ test('活动计划按含首尾日期防止同科同类型重叠，允许相邻�
   assert.ok(next.id);
   assert.ok(f.catalog.saveActivityPlan(f.admin, { ...fields, deptId: 'surgery' }).id);
   assert.ok(f.catalog.saveActivityPlan(f.admin, { ...fields, activityTypeId: 'lecture' }).id);
-  assert.equal(f.catalog.saveActivityPlan(f.admin, { id: first.id, target: 4 }).target, 4);
+  assert.throws(()=>f.catalog.saveActivityPlan(f.admin,{id:first.id,target:4}),{code:'PLAN_PERIOD_STARTED'});
+  assert.equal(f.catalog.saveActivityPlan(f.admin,{id:next.id,target:4}).target,4);
   assert.equal(f.catalog.saveActivityPlan(f.admin, { id: first.id, active: false }).active, false);
   const covering = f.catalog.saveActivityPlan(f.admin, { ...fields, to: '2026-11-15', target: 1 });
   assert.ok(covering.id);

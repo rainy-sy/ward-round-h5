@@ -3,7 +3,7 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const { buildWorkbook, buildRecordHtml, buildRecordPdfHtml, buildRecordArchive } = require('../backend/export');
-const insights = require('../demo/insights');
+const insights = require('../web/insights');
 
 function fixture() {
   const record = {
@@ -170,9 +170,10 @@ test('导出为完整 XLSX ZIP 包，解析工作簿关系和明细，公式内�
     ['worksheets/sheet1.xml', 'worksheets/sheet2.xml', 'styles.xml']);
   assert.ok(files.get('[Content_Types].xml').includes('spreadsheetml.sheet.main+xml'));
   const summary = sheetRows(files.get('xl/worksheets/sheet1.xml'));
-  assert.equal(summary[1][2], 1);
+  assert.equal(summary[1][4], 1);
   assert.equal(summary[1][0], '内科');
-  assert.match(summary[1][7], /2026-11-18 17:00:00/);
+  assert.equal(summary[1][2],'2026-11-01');
+  assert.equal(summary[1][3],'2026-11-30');
   const rows = sheetRows(files.get('xl/worksheets/sheet2.xml'));
   assert.equal(rows.length, 2);
   assert.equal(rows[1][0], 'record-a');
@@ -260,7 +261,7 @@ test('趋势按相同条件统计有效记录次数，下载链接固定同源�
   assert.equal(insights.recordExportLink('a/"><script>'), '/api/records/a%2F%22%3E%3Cscript%3E/export');
 });
 
-test('带教任务趋势按周一归属并对比达标数，没有应做任务时显示空态', () => {
+test('带教任务趋势按执行日汇总到周并比较已完成数，没有应做任务时显示空态', () => {
   const host = { innerHTML: '' };
   const options = {
     state: fixture(), type: 'bedside', from: '2026-11-17', to: '2026-11-29',
@@ -272,8 +273,8 @@ test('带教任务趋势按周一归属并对比达标数，没有应做任务�
   };
   insights.renderTrend(host, options);
   assert.match(host.innerHTML, /2026-11-23 至 2026-11-29<\/th><td>2<\/td><td>1<\/td>/);
-  assert.doesNotMatch(host.innerHTML, /2026-11-16/);
-  insights.renderTrend(host, { ...options, to: '2026-11-22' });
+  assert.match(host.innerHTML, /2026-11-17 至 2026-11-22<\/th><td>1<\/td><td>1<\/td>/);
+  insights.renderTrend(host, { ...options, to: '2026-11-17' });
   assert.match(host.innerHTML, /data-trend-empty/);
   assert.doesNotMatch(host.innerHTML, /<svg/);
 });
@@ -283,54 +284,36 @@ function summary(options) {
   return rows.slice(1).map(row => Object.fromEntries(rows[0].map((header, index) => [header, row[index]])));
 }
 
-test('11月目标期满后保留3/4，显式更正才改变分母并留存版本', () => {
-  const RoundStore = require('../demo/store');
-  const state = fixture();
-  const base = state.records[0];
-  state.records = ['04', '11', '18'].map(day => ({ ...base, id: 'lecture-' + day,
-    type: 'other', activityTypeId: 'lecture', date: '2026-11-' + day }));
-  const fields = { type: 'other', activityTypeId: 'lecture', deptId: 'medicine', from: '2026-11-01', to: '2026-11-30', target: 4 };
-  const plan = RoundStore.buildActivityPlan(state, null, fields, 'nov', new Date('2026-11-01T08:00:00+08:00'), 'admin');
-  state.activityPlans = [plan];
-  const date = new Date('2026-12-01T00:00:00+08:00');
-  const row = () => summary({ state, type: 'other', deptId: 'medicine', from: fields.from, to: fields.to })[0];
-  const change = fields => RoundStore.buildActivityPlan(state, state.activityPlans[0], fields, 'nov', date, 'admin');
-  assert.equal(row()['活动计划达成率'], '75%');
-  assert.throws(() => change({ target: 6 }), { code: 'PLAN_CORRECTION_REQUIRED' });
-  assert.throws(() => change({ to: '2026-12-31' }), { code: 'PLAN_PERIOD_CLOSED' });
-  state.activityPlans[0] = change({ active: false });
-  assert.equal(row()['计划内完成次数'], 3);
-  assert.equal(row()['活动计划次数'], 4);
-  assert.equal(row()['活动计划达成率'], '75%');
-  assert.throws(() => RoundStore.buildActivityPlan(state, null, fields, 'overlap', date), { code: 'ACTIVITY_PLAN_OVERLAP' });
-  const corrected = change({ target: 6, correctionReason: '教务复核原始计划' });
-  state.activityPlans[0] = corrected;
-  assert.equal(row()['活动计划达成率'], '50%');
-  assert.deepEqual(corrected.corrections, [{ at: date.toISOString(), actorId: 'admin', fromTarget: 4, toTarget: 6, reason: '教务复核原始计划' }]);
+test('旧活动计划不会影响登记统计，原记录仍计入',()=>{
+  const state=fixture();
+  state.activityPlans=[{deptId:'medicine',type:'other',activityTypeId:'lecture',from:'2026-11-01',to:'2026-11-30',target:4}];
+  const rows=summary({state,type:'other',deptId:'medicine',from:'2026-11-01',to:'2026-11-30'});
+  assert.equal(rows[0]['上报记录'],1);
+  assert.ok(!('活动计划达成率' in rows[0]));
 });
 
-test('跨月周任务在两个月历均可查看，应做数和月报只归属开始月份', () => {
-  const RoundStore = require('../demo/store');
+test('月底床头带教只在执行月份显示任务，次日宽限不跨月记账', () => {
+  const RoundStore = require('../web/store');
   const { readFileSync } = require('node:fs');
   const { runInNewContext } = require('node:vm');
   const window = { RoundStore };
-  runInNewContext(readFileSync(require.resolve('../demo/pages.js'), 'utf8'), { window, RoundStore });
+  runInNewContext(readFileSync(require.resolve('../web/pages.js'), 'utf8'), { window, RoundStore });
   const state = fixture();
   state.asOf = '2026-12-01T09:00:00+08:00';
   state.tasks = [{ id: 'weekly', type: 'bedside', deptId: 'medicine', date: '2026-11-30',
-    week: '2026-11-30', startDate: '2026-11-30', endDate: '2026-12-04', weeklyTarget: 2 }];
+    week: '2026-11-30', startDate: '2026-11-30', endDate: '2026-11-30', mode:'date' }];
   state.records = [];
   const host = { querySelector: () => null, querySelectorAll: () => [] };
   const app = { today: () => '2026-12-01', actor: () => ({ id: 'admin', role: 'admin' }), state: () => state,
     store: { ensureTasks() {}, status: () => 'due' }, label: id => RoundStore.labels[id],
-    statusLabel: id => RoundStore.statusInfo[id].label, escape: String, fmtDate: String };
+    statusLabel: RoundStore.statusLabel, escape: String, fmtDate: String };
   for (const [from, to, expected] of [['2026-11-01', '2026-11-30', 1], ['2026-12-01', '2026-12-31', 0]]) {
     window.RoundPages.render('bedside', host, { date: from }, app);
-    assert.ok(host.innerHTML.includes('<strong>' + expected + '</strong><span>总共应做</span>'));
-    assert.ok(host.innerHTML.includes('data-value="weekly"'));
-    assert.equal(summary({ state, type: 'bedside', deptId: 'medicine', from, to })[0]['应做任务数'], expected);
+    assert.ok(host.innerHTML.includes('<strong>' + expected + '</strong><span>应完成</span>'));
+    assert.equal(host.innerHTML.includes('data-value="weekly"'),Boolean(expected));
+    assert.equal(summary({ state, type: 'bedside', deptId: 'medicine', from, to })[0]['应做'], expected);
   }
-  assert.match(host.innerHTML, /上月延续 1 项/);
+  assert.doesNotMatch(host.innerHTML, /上月延续/);
 });
 
 function taskFixture() {
@@ -348,181 +331,121 @@ function taskFixture() {
   return state;
 }
 
-test('Excel 任务汇总按服务器时点计算完整周期和已到期口径，教师视图留空任务指标', () => {
-  const state = taskFixture();
-  const filter = { state, type: 'teaching', from: '2026-11-01', to: '2026-11-30', deptId: 'medicine' };
-  const row = summary(filter)[0];
-  assert.equal(row['有效记录次数'], 2);
-  assert.equal(row['应做任务数'], 6);
-  assert.equal(row['完成任务数（含补报）'], 2);
-  assert.equal(row['正常完成任务数'], 1);
-  assert.equal(row['补报完成任务数'], 1);
-  assert.equal(row['等待任务数'], 3);
-  assert.equal(row['逾期未完成任务数'], 1);
-  assert.equal(row['整周期完成进度'], '33%');
-  assert.equal(row['已到期应做任务数'], 3);
-  assert.equal(row['已到期完成任务数'], 2);
-  assert.equal(row['已到期任务完成率'], '67%');
-  const before = summary({ ...filter, asOf: '2026-11-17T23:59:59+08:00' })[0];
-  assert.equal(before['已到期应做任务数'], 2);
-  assert.equal(before['等待任务数'], 4);
-  assert.equal(before['逾期未完成任务数'], 0);
-  assert.equal(before['已到期任务完成率'], '100%');
-  const teacher = summary({ ...filter, teacherId: 'teacher-a' })[0];
-  assert.equal(teacher['有效记录次数'], 2);
-  for (const header of [
-    '应做任务数', '完成任务数（含补报）', '等待任务数', '逾期未完成任务数', '整周期完成进度',
-    '已到期应做任务数', '已到期完成任务数', '已到期任务完成率', '正常完成任务数', '补报完成任务数',
-    '活动计划次数', '计划内完成次数', '活动计划达成率',
-  ]) assert.equal(teacher[header], '');
-  const sorted = summary({ ...filter, deptId: undefined, sort: 'count', dir: 'asc' });
-  assert.deepEqual(sorted.map(item => item['科室']), ['外科', '内科']);
-  const descending = summary({ ...filter, deptId: undefined, sort: 'fullRate', dir: 'desc' });
-  assert.deepEqual(descending.map(item => item['科室']), ['内科', '外科']);
+test('Excel 合并限期内提交，区分逾期完成、待报与未完成，教师筛选只汇总记录', () => {
+  const state=taskFixture();
+  state.records.push({...state.records[0],id:'overdue-record',taskId:'grace',date:'2026-11-17',submittedAt:'2026-11-19T00:00:00+08:00'});
+  const filter={state,type:'teaching',from:'2026-11-01',to:'2026-11-30',deptId:'medicine'};
+  function values(row){
+    assert.ok(!('其中延迟完成' in row));
+    return ['应做','正常完成','等待完成','未完成','逾期完成','完成率'].map(k=>row[k]);
+  }
+  assert.deepEqual(values(summary(filter)[0]),[5,2,2,1,0,'40%']);
+  const earlier=summary({...filter,asOf:'2026-11-17T23:59:59+08:00'})[0];
+  assert.deepEqual(values(earlier),[4,2,2,0,0,'50%']);
+  const later=summary({...filter,asOf:'2026-11-19T00:00:00+08:00'})[0];
+  assert.deepEqual(values(later),[6,2,2,1,1,'33%']);
+  const teacher=summary({...filter,teacherId:'teacher-a'})[0];
+  assert.equal(teacher['上报记录'],3);
+  assert.ok(!('应做' in teacher));
+  assert.deepEqual(summary({...filter,deptId:undefined,sort:'fullRate'}).map(r=>r['科室']),['内科','外科']);
 });
 
-test('床头任务按周开始日筛选，在下一周一零点进入已到期统计', () => {
-  const state = taskFixture();
-  state.tasks = [{
-    id: 'week-task', type: 'bedside', deptId: 'medicine', week: '2026-11-16',
-    date: '2026-11-19', startDate: '2026-11-16', endDate: '2026-11-22',
-  }];
-  state.records = [{
-    ...state.records[0], id: 'bedside-record', type: 'bedside', week: '2026-11-16',
-    date: '2026-11-18', taskId: 'week-task', submittedAt: '2026-11-18T10:00:00+08:00',
-  }];
-  const options = { state, type: 'bedside', deptId: 'medicine', from: '2026-11-16', to: '2026-11-16' };
-  const before = summary({ ...options, asOf: '2026-11-22T23:59:59+08:00' })[0];
-  assert.equal(before['有效记录次数'], 0, '记录仍按实际活动日期筛选。');
-  assert.equal(before['应做任务数'], 1, '任务应按周开始日筛选。');
-  assert.equal(before['完成任务数（含补报）'], 1);
-  assert.equal(before['已到期应做任务数'], 0);
-  assert.equal(before['已到期任务完成率'], '—');
-  const ended = summary({ ...options, asOf: '2026-11-23T00:00:00+08:00' })[0];
-  assert.equal(ended['已到期应做任务数'], 1);
-  assert.equal(ended['已到期完成任务数'], 1);
-  assert.equal(ended['已到期任务完成率'], '100%');
-  const outside = summary({ ...options, from: '2026-11-19', to: '2026-11-19', asOf: '2026-11-23T00:00:00+08:00' })[0];
-  assert.equal(outside['应做任务数'], 0);
-});
-
-test('其他活动计划仅计入完整覆盖的启用正目标，零目标活动仍计入有效记录', () => {
-  const state = fixture();
-  const base = state.records[0];
-  state.activityTypes.push({ id: 'case', name: '病例讨论' }, { id: 'zero', name: '无目标活动' });
-  state.records = [
-    { ...base, id: 'lecture-first', type: 'other', activityTypeId: 'lecture', date: '2026-11-05' },
-    { ...base, id: 'lecture-last', type: 'other', activityTypeId: 'lecture', date: '2026-11-28' },
-    { ...base, id: 'case-inside', type: 'other', activityTypeId: 'case', date: '2026-11-12' },
-    { ...base, id: 'case-outside', type: 'other', activityTypeId: 'case', date: '2026-11-20' },
-    { ...base, id: 'zero-record', type: 'other', activityTypeId: 'zero', date: '2026-11-29' },
-    { ...base, id: 'void-lecture', type: 'other', activityTypeId: 'lecture', date: '2026-11-10', voidedAt: state.asOf },
-    { ...base, id: 'surgery-record', type: 'other', deptId: 'surgery', activityTypeId: 'lecture', date: '2026-11-12' },
-  ];
-  state.activityPlans = [
-    { id: 'lecture-plan', deptId: 'medicine', activityTypeId: 'lecture', from: '2026-11-01', to: '2026-11-30', target: 3, active: true },
-    { id: 'case-plan', deptId: 'medicine', activityTypeId: 'case', from: '2026-11-10', to: '2026-11-15', target: 2, active: true },
-    { id: 'zero-plan', deptId: 'medicine', activityTypeId: 'zero', from: '2026-11-01', to: '2026-11-30', target: 0, active: true },
-    { id: 'inactive', deptId: 'medicine', activityTypeId: 'lecture', from: '2026-11-01', to: '2026-11-30', target: 99, active: false },
-    { id: 'starts-before', deptId: 'medicine', activityTypeId: 'lecture', from: '2026-10-01', to: '2026-11-30', target: 100, active: true },
-    { id: 'ends-after', deptId: 'medicine', activityTypeId: 'lecture', from: '2026-11-20', to: '2026-12-10', target: 9, active: true },
-    { id: 'surgery-plan', deptId: 'surgery', activityTypeId: 'lecture', from: '2026-11-01', to: '2026-11-30', target: 7, active: true },
-  ];
-  const options = { state, type: 'other', deptId: 'medicine', from: '2026-11-01', to: '2026-11-30' };
-  const row = summary(options)[0];
-  assert.equal(row['有效记录次数'], 5);
-  assert.equal(row['活动计划次数'], 5);
-  assert.equal(row['计划内完成次数'], 3);
-  assert.equal(row['活动计划达成率'], '60%');
-  assert.equal(row['应做任务数'], '');
-  const lecture = summary({ ...options, activityTypeId: 'lecture' })[0];
-  assert.equal(lecture['有效记录次数'], 2);
-  assert.equal(lecture['活动计划次数'], 3);
-  assert.equal(lecture['计划内完成次数'], 2);
-  assert.equal(lecture['活动计划达成率'], '67%');
-  const zero = summary({ ...options, activityTypeId: 'zero' })[0];
-  assert.equal(zero['有效记录次数'], 1);
-  assert.equal(zero['活动计划次数'], '');
-  assert.equal(zero['计划内完成次数'], '');
-  assert.equal(zero['活动计划达成率'], '');
-  const partial = summary({ ...options, from: '2026-11-05', to: '2026-11-25' })[0];
-  assert.equal(partial['有效记录次数'], 3);
-  assert.equal(partial['活动计划次数'], 2);
-  assert.equal(partial['计划内完成次数'], 1);
-  assert.equal(partial['活动计划达成率'], '50%');
-  const incomplete = summary({ ...options, from: '2026-11-11', to: '2026-11-14' })[0];
-  assert.equal(incomplete['活动计划次数'], '');
-  assert.equal(incomplete['计划内完成次数'], '');
-  assert.equal(incomplete['活动计划达成率'], '');
-  const teacher = summary({ ...options, teacherId: 'teacher-a' })[0];
-  assert.equal(teacher['有效记录次数'], 5);
-  assert.equal(teacher['活动计划次数'], '');
-});
-
-test('活动超额记录仍计入总数，每项计划的达成次数以该计划目标为上限', () => {
-  const state = fixture();
-  state.activityTypes.push({ id: 'case', name: '病例讨论' });
-  const from = '2026-11-01';
-  const to = '2026-11-30';
-  state.activityPlans = [
-    { id: 'lecture-plan', deptId: 'medicine', activityTypeId: 'lecture', from, to, target: 2, active: true },
-    { id: 'case-plan', deptId: 'medicine', activityTypeId: 'case', from, to, target: 2, active: true },
-  ];
-  state.records = Array.from({ length: 4 }, (_, index) => ({
-    ...state.records[0], id: 'lecture-' + index, type: 'other', activityTypeId: 'lecture', date: '2026-11-19',
-  }));
-  const options = { state, type: 'other', deptId: 'medicine', from, to };
-  const row = summary(options)[0];
-  assert.equal(row['有效记录次数'], 4);
-  assert.equal(row['活动计划次数'], 4);
-  assert.equal(row['计划内完成次数'], 2);
-  assert.equal(row['活动计划达成率'], '50%');
-  const lecture = summary({ ...options, activityTypeId: 'lecture' })[0];
-  assert.equal(lecture['有效记录次数'], 4);
-  assert.equal(lecture['活动计划达成率'], '100%');
-});
-
-test('Excel 其他活动分列临时任务与目标，按任务日期和活动类型筛选', () => {
-  const state = fixture();
-  state.asOf = '2026-11-23T18:00:00+08:00';
-  state.activityTypes.push({ id: 'case', name: '病例讨论' });
-  const task = (id, date, overrides = {}) => ({
-    id, type: 'other', source: 'temporary', deptId: 'medicine', activityTypeId: 'lecture', date, ...overrides,
+test('统计页按原型展示筛选、汇总和导出，科室人员只可打开本科室', () => {
+  const { runInNewContext }=require('node:vm');
+  const { readFileSync }=require('node:fs');
+  const RoundStore=require('../web/store');
+  const RoundInsights=require('../web/insights');
+  const all=taskFixture();
+  const state={...all,departments:[all.departments[0]],teachers:[all.teachers[0]]};
+  const from='2026-11-01',to='2026-11-30';
+  state.ranking=RoundStore.assessment(all,'teaching',from,to,all.asOf);
+  const navigation=[], handlers={}, error={hidden:true,scrollIntoView(){}};
+  const elements=Object.fromEntries(Object.entries({deptId:'',teacherId:'',from,to})
+    .map(([name,value])=>[name,{value}]));
+  const filters={elements,querySelector:()=>error,addEventListener:(event,handler)=>{handlers[event]=handler;}};
+  const period={dataset:{statPeriod:'week'}};
+  const rank={dataset:{sort:'rank'}};
+  const host={
+    querySelector:selector=>selector==='#statistics-filters' ? filters : selector==='[data-excel]' ? null : {},
+    querySelectorAll:selector=>({
+      '[data-stat-period]':[period],
+      '[data-sort]':[rank]
+    })[selector] || []
+  };
+  const context={RoundStore,RoundInsights:{exportLink:RoundInsights.exportLink,renderTrend(){}},
+    FormData:function(form){return Object.entries(form.elements).map(([key,el])=>[key,el.value]);}};
+  runInNewContext(readFileSync(require.resolve('../web/workflow.js'),'utf8'),context);
+  context.RoundWorkflow.render('statistics',host,{type:'teaching',from,to},{
+    remote:true,actor:()=>({id:'staff-a',role:'staff',deptId:'medicine'}),
+    state:()=>state,store:{ensureTasks(){},status:task=>RoundStore.create({}).status(task,state,new Date(all.asOf))},
+    today:()=> '2026-11-18',label:id=>RoundStore.labels[id],statusLabel:RoundStore.statusLabel,
+    escape:String,go:(view,params)=>navigation.push({view,params})
   });
-  state.tasks = [
-    task('done', '2026-11-20'), task('late', '2026-11-21'), task('missed', '2026-11-22'),
-    task('due', '2026-11-23'), task('waiting', '2026-11-24'),
-    task('cancelled', '2026-11-23', { cancelledAt: state.asOf }),
-    task('inactive', '2026-11-23', { active: false }),
-    task('outside', '2026-12-01'), task('other-type', '2026-11-23', { activityTypeId: 'case' }),
-    task('other-department', '2026-11-23', { deptId: 'surgery' }),
-    task('non-temporary', '2026-11-23', { source: undefined }),
-  ];
-  const base = { ...state.records[0], type: 'other', activityTypeId: 'lecture' };
-  state.records = [
-    { ...base, id: 'completed', taskId: 'done', date: '2026-11-20', submittedAt: '2026-11-20T10:00:00+08:00' },
-    { ...base, id: 'reported-late', taskId: 'late', date: '2026-11-21', submittedAt: '2026-11-23T10:00:00+08:00', completion: 'late' },
-    { ...base, id: 'retracted', taskId: 'missed', date: '2026-11-22', submittedAt: '2026-11-22T11:00:00+08:00', voidedAt: state.asOf },
-    { ...base, id: 'direct', taskId: null, date: '2026-11-22', submittedAt: '2026-11-22T12:00:00+08:00' },
-  ];
-  state.activityPlans = [{ deptId: 'medicine', activityTypeId: 'lecture', from: '2026-11-01', to: '2026-11-30', target: 4 }];
-  const options = { state, type: 'other', from: '2026-11-01', to: '2026-11-30', deptId: 'medicine', activityTypeId: 'lecture' };
-  const row = summary(options)[0];
-  const temporaryHeaders = ['临时任务总数', '临时任务完成数（含补报）', '临时任务待完成数', '临时任务逾期未完成数', '临时任务补报完成数'];
-  const temporary = row => temporaryHeaders.map(header => row[header]);
-  assert.deepEqual(temporary(row), [5, 2, 2, 1, 1]);
-  assert.equal(row['应做任务数'], '');
-  assert.equal(row['有效记录次数'], 3);
-  assert.equal(row['活动计划次数'], 4);
-  assert.equal(row['计划内完成次数'], 3);
-  const partial = summary({ ...options, from: '2026-11-21', to: '2026-11-23' })[0];
-  assert.deepEqual(temporary(partial), [3, 1, 1, 1, 1]);
-  assert.equal(partial['活动计划次数'], '');
-  assert.deepEqual(temporary(summary({ ...options, teacherId: 'teacher-a' })[0]), ['', '', '', '', '']);
-  assert.deepEqual(temporary(summary({ ...options, deptId: 'surgery' })[0]), [1, 0, 1, 0, 0]);
-  const all = summary({ ...options, type: 'all', activityTypeId: undefined });
-  assert.deepEqual(temporary(all.find(row => row['教学活动'] === '其他教学活动')), [6, 2, 3, 1, 1]);
-  assert.deepEqual(temporary(all.find(row => row['教学活动'] === '教学查房')), ['', '', '', '', '']);
+  const html=host.innerHTML;
+  assert.match(html,/data-close-statistics/);
+  assert.match(html,/stats-selector-row.*筛选科室.*筛选教师.*stats-periods.*本月.*开始日期.*结束日期/s);
+  assert.match(html,/kind=detail">导出明细.*kind=summary">导出汇总表/s);
+  assert.match(html,/<strong>40%<\/strong><h2>总体完成率/);
+  assert.match(html,/全院科室完成率排名.*点击表头排序/s);
+  assert.match(html,/data-dept="medicine"/);
+  assert.match(html,/<th scope="row">外科<\/th>/);
+  assert.doesNotMatch(html,/data-dept="surgery"|rate-ring|stats-advanced/);
+  assert.equal(html.indexOf('查看趋势')>html.indexOf('科室统计表'),true);
+  elements.teacherId.value='teacher-a';
+  handlers.change({target:elements.teacherId});
+  assert.equal(navigation.at(-1).params.teacherId,'teacher-a');
+  elements.from.value='2026-12-20';
+  handlers.change({target:elements.from});
+  assert.equal(error.hidden,false);
+  assert.equal(navigation.length,1);
+  period.onclick();
+  assert.equal(navigation.at(-1).params.from,'2026-11-16');
+  assert.equal(navigation.at(-1).params.teacherId,'teacher-a');
+  rank.onclick();
+  assert.equal(navigation.at(-1).params.dir,'asc');
+});
+
+test('床头带教按排班日归属，次日最后一秒计入完成',()=>{
+  const state=taskFixture(),date='2026-11-19';
+  state.tasks=[{id:'shift',type:'bedside',deptId:'medicine',date,week:'2026-11-16'}];
+  state.records=[{...state.records[0],id:'round',type:'bedside',date,taskId:'shift',submittedAt:'2026-11-20T23:59:59+08:00'}];
+  const options={state,type:'bedside',deptId:'medicine',from:date,to:date,asOf:'2026-11-21T00:00:00+08:00'};
+  const row=summary(options)[0];
+  assert.deepEqual([row['应做'],row['正常完成'],row['逾期完成']],[1,1,0]);
+  assert.equal(summary({...options,from:'2026-11-16',to:'2026-11-18'})[0]['应做'],0);
+});
+
+test('非排班活动汇总计入期内实际记录，跨期、作废及其他类型均排除',()=>{
+  const state=fixture(), base={...state.records[0],type:'other',activityTypeId:'lecture'};
+  state.records=[{...base,id:'earlier',date:'2026-10-31'},{...base,id:'in-range',date:'2026-11-16'},
+    {...base,id:'voided',voidedAt:state.asOf},{...base,id:'other-type',activityTypeId:'case'}];
+  state.activityPlans=[{type:'other',deptId:'medicine',activityTypeId:'lecture',from:'2026-11-01',to:'2026-11-30',target:9}];
+  const row=summary({state,type:'other',from:'2026-11-01',to:'2026-11-30',deptId:'medicine',activityTypeId:'lecture'})[0];
+  assert.deepEqual([row['上报记录'],row['参与教师'],row['科室占比']],[1,1,'100%']);
+});
+
+test('实际登记可以超过旧目标次数，目标不再限制导出数量',()=>{
+  const state=fixture();
+  state.records=Array.from({length:5},(_,i)=>({...state.records[0],id:String(i),type:'other',activityTypeId:'lecture'}));
+  state.activityPlans=[{type:'other',deptId:'medicine',activityTypeId:'lecture',from:'2026-11-01',to:'2026-11-30',target:3}];
+  const row=summary({state,type:'other',deptId:'medicine',from:'2026-11-01',to:'2026-11-30'})[0];
+  assert.equal(row['上报记录'],5);
+  assert.equal(row['参与教师'],1);
+});
+
+test('其他活动只导出登记记录并支持按活动类型筛选，旧任务链接保留在明细中',()=>{
+  const state=fixture(),date='2026-11-20';
+  const base={...state.records[0],date,type:'other'};
+  state.activityTypes.push({id:'case',name:'病例讨论'});
+  state.records=[{...base,id:'lecture-1',activityTypeId:'lecture',taskId:'legacy'},
+    {...base,id:'lecture-2',activityTypeId:'lecture',taskId:null},{...base,id:'case-1',activityTypeId:'case'}];
+  const options={state,type:'other',from:date,to:date,activityTypeId:'lecture',deptId:'medicine'};
+  const row=summary(options)[0];
+  assert.equal(row['上报记录'],2);
+  assert.ok(!('临时任务总数' in row));
+  const rows=sheetRows(readZip(buildWorkbook(options)).get('xl/worksheets/sheet2.xml'));
+  assert.equal(rows.length,3);
+  assert.equal(rows[1][rows[0].indexOf('排班编号')],'legacy');
 });
 
 test('非教学日和其他活动导出按筛选范围统计去重教师及科室占比', () => {
@@ -537,7 +460,7 @@ test('非教学日和其他活动导出按筛选范围统计去重教师及科�
       { ...base, id: 'voided', type, activityTypeId: 'lecture', teacherId: 'teacher-d', voidedAt: state.asOf },
     ];
     const options = { state, type, from: '2026-11-01', to: '2026-11-30', sort: 'share', dir: 'asc' };
-    const counts = rows => rows.map(row => [row['科室'], row['参与教师数'], row['科室占比']]);
+    const counts = rows => rows.map(row => [row['科室'], row['参与教师'], row['科室占比']]);
     assert.deepEqual(counts(summary(options)), [['外科', 1, '25%'], ['内科', 2, '75%']]);
     assert.deepEqual(counts(summary({ ...options, deptId: 'medicine' })), [['内科', 2, '100%']]);
     assert.deepEqual(counts(summary({ ...options, teacherId: 'teacher-a' })), [['外科', 0, '0%'], ['内科', 1, '100%']]);
@@ -548,54 +471,27 @@ test('非教学日和其他活动导出按筛选范围统计去重教师及科�
   }
 });
 
-test('同一教学活动的周期、次数目标与单次派发各自汇总，按周期进度排序', () => {
-  const state = fixture();
-  const date = '2026-11-18';
-  const task = (id, deptId, source) => ({ id, type: 'other', deptId, source, activityTypeId: 'lecture', date });
-  state.tasks = [
-    task('medical-weekly', 'medicine', 'recurring'),
-    { ...task('medical-next-week', 'medicine', 'recurring'), date: '2026-11-25' },
-    task('medical-single', 'medicine', 'temporary'),
-    task('surgery-weekly', 'surgery', 'recurring')
-  ];
-  const record = (id, deptId, taskId) => ({
-    ...state.records[0], id, deptId, date, taskId, type: 'other', activityTypeId: 'lecture'
-  });
-  state.records = [
-    record('record-medical-weekly', 'medicine', 'medical-weekly'),
-    record('record-medical-single', 'medicine', 'medical-single'),
-    record('record-surgery-weekly', 'surgery', 'surgery-weekly')
-  ];
-  const from = '2026-11-01', to = '2026-11-30';
-  state.activityPlans = [{ deptId: 'medicine', activityTypeId: 'lecture', from, to, target: 3 }];
-  const [surgery, medicine] = summary({ state, type: 'other', from, to, activityTypeId: 'lecture', sort: 'fullRate' });
-  assert.equal(surgery['科室'], '外科');
-  assert.equal(surgery['整周期完成进度'], '100%');
-  assert.equal(medicine['科室'], '内科');
-  assert.equal(medicine['应做任务数'], 2);
-  assert.equal(medicine['整周期完成进度'], '50%');
-  assert.equal(medicine['活动计划次数'], 3);
-  assert.equal(medicine['计划内完成次数'], 2);
-  assert.equal(medicine['临时任务完成数（含补报）'], 1);
+test('综合导出仅对教学查房和床头带教计算完成率',()=>{
+  const state=taskFixture();
+  state.tasks.push({id:'retired',type:'other',deptId:'medicine',date:'2026-11-16'});
+  const rows=summary({state,type:'all',from:'2026-11-01',to:'2026-11-30',deptId:'medicine'});
+  assert.equal(rows.length,4);
+  const byType=Object.fromEntries(rows.map(row=>[row['活动'],row]));
+  assert.equal(byType['教学查房']['完成率'],'40%');
+  assert.equal(byType['床头带教']['完成率'],'—');
+  assert.equal(byType['其他教学活动']['完成率'],'');
+  assert.equal(byType['非教学日查房']['完成率'],'');
 });
 
-test('非教学日查房的 Excel 包含周期完成和次数目标，直接记录纳入目标次数', () => {
-  const state = fixture();
-  const deptId = 'medicine', type = 'non-teaching', date = '2026-11-18';
-  const from = '2026-11-01', to = '2026-11-30';
-  state.tasks = [{ id: 'non-teaching-task', deptId, type, date, source: 'recurring' }];
-  const base = { ...state.records[0], deptId, type, date, activityTypeId: null };
-  state.records = [
-    { ...base, id: 'direct-non-teaching', taskId: null },
-    { ...base, id: 'planned-non-teaching', taskId: 'non-teaching-task' }
-  ];
-  state.activityPlans = [{ deptId, type, from, to, target: 3 }];
-  const [row] = summary({ state, deptId, type, from, to });
-  assert.equal(row['应做任务数'], 1);
-  assert.equal(row['完成任务数（含补报）'], 1);
-  assert.equal(row['有效记录次数'], 2);
-  assert.equal(row['活动计划次数'], 3);
-  assert.equal(row['计划内完成次数'], 2);
+test('非教学日查房不因历史排班或次数目标产生考核数据',()=>{
+  const state=fixture();
+  const day='2026-11-18', type='non-teaching';
+  state.tasks=[{id:'legacy-task',deptId:'medicine',type,date:day}];
+  state.activityPlans=[{type,deptId:'medicine',from:day,to:day,target:2}];
+  state.records=[{...state.records[0],type,date:day,taskId:null}];
+  const row=summary({state,type,deptId:'medicine',from:day,to:day})[0];
+  assert.equal(row['上报记录'],1);
+  assert.ok(!('应做' in row) && !('计划内完成次数' in row));
 });
 
 test('离线打印页仅接受严格 HTTP 或 HTTPS origin，并生成绝对受控附件地址', () => {

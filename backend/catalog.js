@@ -1,7 +1,8 @@
 'use strict';
 
 const { randomUUID } = require('node:crypto');
-const { buildActivityPlan } = require('../demo/store');
+const RoundStore = require('../web/store');
+const { buildActivityPlan } = require('../web/store');
 
 const applicationNames = {
   teaching: '教学查房',
@@ -138,6 +139,7 @@ function createCatalog({ read, write, adminWrite, userFor, auditEntry, revokeSes
       const fields = inputObject(input);
       const state = snapshot();
       const existing = existingItem(state.teachers, fields.id, '教师');
+      if (existing && state.users?.some(u => u.id === existing.id)) fail(409, '已关联账号的教师请从账号管理修改。');
       const teacher = {
         ...existing,
         id: existing?.id || 'teacher-' + randomUUID(),
@@ -147,8 +149,8 @@ function createCatalog({ read, write, adminWrite, userFor, auditEntry, revokeSes
       };
       requireDepartment(state, teacher.deptId, teacher.active);
       if (existing && existing.deptId !== teacher.deptId) {
-        const referenced = (state.records || []).some((record) => record.teacherId === teacher.id
-          || (record.revisions || []).some((revision) => revision.previous?.teacherId === teacher.id));
+        const referenced = (state.records || []).some((record) => RoundStore.teacherIds(record).includes(teacher.id)
+          || (record.revisions || []).some((revision) => RoundStore.teacherIds(revision.previous || {}).includes(teacher.id)));
         if (referenced) {
           fail(409, '该教师已被历史记录引用，请停用原教师后在新科室新建教师。', 'TEACHER_HAS_HISTORY');
         }

@@ -120,7 +120,7 @@ function createBackups({ db, directory, authorize, audit, clock = Date.now, vali
 
   function schemas() {
     return Object.fromEntries(Object.entries(tableColumns).map(([table, names]) => {
-      const columns = db.prepare('PRAGMA table_info("' + table + '")').all();
+      const columns = db.columns ? db.columns(table) : db.prepare('PRAGMA table_info("' + table + '")').all();
       assert(columns.length === names.length && names.every((name, index) => columns[index].name === name),
         '数据库结构与备份版本不兼容，请联系管理员。');
       assert(columns.every(column => ['TEXT', 'INTEGER', 'REAL', 'BLOB'].includes(column.type)), '数据库字段类型不兼容。');
@@ -330,13 +330,13 @@ function createBackups({ db, directory, authorize, audit, clock = Date.now, vali
   }
 
   function remember({ id, createdAt }) {
-    db.prepare('INSERT INTO app_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
+    require('./upsert')(db, 'app_meta', 'key', ['value'])
       .run(latestBackupKey, JSON.stringify({ id, createdAt }));
   }
 
   function createIfDue(actor, intervalMs) {
     const user = authorized(actor);
-    const value = db.prepare('SELECT value FROM app_meta WHERE key = ?').get(latestBackupKey)?.value;
+    const value = db.prepare('SELECT value FROM app_meta WHERE "key" = ?').get(latestBackupKey)?.value;
     if (value) {
       try {
         const latest = JSON.parse(value);
@@ -437,10 +437,11 @@ function createBackups({ db, directory, authorize, audit, clock = Date.now, vali
         }
         validateRestore?.();
         db.exec('DELETE FROM app_sessions');
-        if (db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get('upload_receipts')) {
+        if (db.dialect === 'mysql' || db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get('upload_receipts')) {
           db.exec('DELETE FROM upload_receipts');
         }
-        assert(!db.prepare('PRAGMA foreign_key_check').all().length, '恢复数据关联不完整。');
+        // InnoDB enforces foreign keys on every row during restore.
+        if (db.dialect !== 'mysql') assert(!db.prepare('PRAGMA foreign_key_check').all().length, '恢复数据关联不完整。');
         audit?.(user, 'backup.restore', id);
         remember(safetyBackup);
         return { restored: true, id, safetyBackupId: safetyBackup.id };

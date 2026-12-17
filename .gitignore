@@ -7,3 +7,13 @@
 /test-results/
 /playwright-report/
 /job-search/
+.env.*
+*.env
+*.local.json
+*.local.env
+*.pem
+*.key
+*.pfx
+*.p12
+*.sqlite*
+*.log

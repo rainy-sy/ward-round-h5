@@ -16,12 +16,10 @@ function detectTool(name, candidates) {
 }
 const ffmpegCandidates = [
   'C:/ffmpeg/bin/ffmpeg.exe', 'C:/Program Files/ffmpeg/bin/ffmpeg.exe',
-  'D:/ffmpeg/bin/ffmpeg.exe', 'D:/LenovoSoftstore/Install/EVluping/ffmpeg.exe',
   '/usr/bin/ffmpeg', '/usr/local/bin/ffmpeg'
 ];
 const ffprobeCandidates = [
   'C:/ffmpeg/bin/ffprobe.exe', 'C:/Program Files/ffmpeg/bin/ffprobe.exe',
-  'D:/ffmpeg/bin/ffprobe.exe', 'D:/LenovoSoftstore/Install/EVluping/ffprobe.exe',
   '/usr/bin/ffprobe', '/usr/local/bin/ffprobe'
 ];
 const aliases = {
@@ -143,7 +141,7 @@ function attachmentTable(name) {
 }
 
 function createMedia(db, options = {}) {
-  const dbFile = db.prepare('PRAGMA database_list').all().find(item => item.name === 'main')?.file;
+  const dbFile = db.dialect !== 'mysql' && db.prepare('PRAGMA database_list').all().find(item => item.name === 'main')?.file;
   const ephemeral = !options.directory && !dbFile;
   const configuredDirectory = options.directory
     || (dbFile ? path.join(path.dirname(dbFile), 'attachments') : mkdtempSync(path.join(tmpdir(), 'ward-round-media-')));
@@ -179,9 +177,9 @@ function createMedia(db, options = {}) {
     }
   }
 
-  const columns = db.prepare('PRAGMA table_info(attachments)').all();
+  const columns = db.columns ? db.columns('attachments') : db.prepare('PRAGMA table_info(attachments)').all();
   const migratedFiles = [];
-  if (!columns.length || columns.some(column => column.name === 'bytes')) {
+  if (db.dialect !== 'mysql' && (!columns.length || columns.some(column => column.name === 'bytes'))) {
     db.exec('BEGIN IMMEDIATE');
     try {
       db.exec(attachmentTable('attachments_disk'));
@@ -342,7 +340,9 @@ function createMedia(db, options = {}) {
     const outputPath = path.join(directory, randomUUID() + '.' + extension);
     const textPath = path.join(directory, textName);
     try {
-      const filter = watermarkFilter(text, dimensions, textPath, textName);
+      const factor = Math.min(1, 1600 / Math.max(dimensions.width, dimensions.height));
+      const scaled = {width: Math.round(dimensions.width * factor), height: Math.round(dimensions.height * factor)};
+      const filter = (factor < 1 ? 'scale='+scaled.width+':'+scaled.height+',' : '') + watermarkFilter(text, scaled, textPath, textName);
       const format = jpeg ? ['-c:v', 'mjpeg', '-q:v', '3', '-pix_fmt', 'yuvj420p']
         : ['-c:v', 'png', '-pix_fmt', 'rgba'];
       const result = spawnSync(encoder, [
@@ -430,6 +430,8 @@ function createMedia(db, options = {}) {
       if (!row || row.owner_dept_id !== deptId || (!existingIds.has(id) && !owner(actor, row))) {
         fail(404, '附件不存在或不属于当前上报范围，请重新添加。');
       }
+      if (context.state?.drafts?.some(d=>d.id !== context.draftId && d.attachments.some(a=>a.id===id)))
+        fail(409,'此材料已在其他草稿中使用。');
       const boundElsewhere = context.state && linkedRecords(context.state, id).some(item => item.id !== record?.id);
       if (boundElsewhere && !existingIds.has(id)) fail(409, '此附件已关联其他记录，请重新上传。');
       if (!existsSync(filePath(row.file_name))) fail(404, '附件文件缺失，请重新添加。');
@@ -445,7 +447,8 @@ function createMedia(db, options = {}) {
     const allowed = records.length
       ? records.some(record => allowedDepartment(actor, record.deptId))
       : owner(actor, row);
-    if (!allowed) return null;
+    if (!allowed || (records.length && (state.watermarks?.[id] || records.some(r =>
+      recordAttachments(r).some(a => a.id === id && a.watermarkStatus))))) return null;
     const storedPath = filePath(row.file_name);
     try {
       const stats = lstatSync(storedPath);
@@ -459,7 +462,7 @@ function createMedia(db, options = {}) {
 
   function discard(actor, id, state) {
     if (!actor?.id || !actor.deptId || typeof id !== 'string' || !idPattern.test(id)) return false;
-    if (linkedRecords(state, id).length) return false;
+    if (linkedRecords(state, id).length || state.drafts?.some(d=>d.attachments.some(a=>a.id===id))) return false;
     const row = find.get(id);
     if (!row || !owner(actor, row)) return false;
     if (!remove.run(id, actor.id).changes) return false;
@@ -467,11 +470,30 @@ function createMedia(db, options = {}) {
     return true;
   }
 
+  function source(id) {
+    const row = find.get(id);
+    return row && { ...metadata(row), path:filePath(row.file_name) };
+  }
+
+  // The public attachment keeps its ID. Retain the private original for backup only.
+  function publish(id, item, bytes) {
+    const row = find.get(id);
+    if (!row || !bytes.length || bytes.length !== item.size) fail(409,'原附件已变更。');
+    const file = writeAtomic(bytes);
+    db.prepare("UPDATE attachments SET id=?, owner_id=? WHERE id=?").run(randomUUID(),'archive:'+id,id);
+    insert.run(id,row.owner_id,row.owner_dept_id,item.name,item.type,item.size,item.duration ?? null,file);
+    return metadata(find.get(id));
+  }
+
   function cleanup() {
     if (ephemeral) rmSync(directory, { recursive: true, force: true });
   }
 
-  return { save, canonicalize, get, discard, cleanup };
+  return { save, canonicalize, get, discard, cleanup, source, publish };
 }
 
-module.exports = { createMedia };
+function isPreviewAudio(type, bytes) {
+  return typeof type === 'string' && type.startsWith('audio/') && Object.hasOwn(signatures,type) && signatures[type](bytes);
+}
+
+module.exports = { createMedia, isPreviewAudio };

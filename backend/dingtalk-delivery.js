@@ -96,7 +96,29 @@ function createDingtalkDelivery({ env = process.env, publicOrigin = env.WARD_ROU
     return { status: 'processing' };
   }
 
-  return { configured, status, send, result };
+  const identityConfig = appkey && appsecret && env.WARD_ROUND_DINGTALK_CORP_ID
+    ? {clientId:appkey,corpId:env.WARD_ROUND_DINGTALK_CORP_ID} : null;
+  async function employee(code){
+    if(!identityConfig || typeof code!=='string' || !code || code.length>2048)throw error('钉钉免登未配置或授权码无效。','failed');
+    const access_token=await accessToken();
+    const res=await request('/topapi/v2/user/getuserinfo?'+new URLSearchParams({access_token}),
+      {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({code})});
+    if(!res.result?.userid)throw error('无法获取钉钉身份。','failed');
+    return res.result.userid;
+  }
+  async function sendFile(recipient,bytes,filename) {
+    if(!configured || typeof recipient!=='string' || !/^[^,\s]{1,128}$/.test(recipient))
+      throw error('请先配置钉钉并绑定当前员工。','failed');
+    const form=new FormData();
+    form.append('media',new Blob([bytes],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'}),filename);
+    const access_token=await accessToken();
+    const upload=await request('/media/upload?'+new URLSearchParams({type:'file',access_token}),{method:'POST',body:form});
+    if(!upload.media_id)throw error('文件上传未成功。','failed');
+    const res=await invoke('asyncsend_v2',{userid_list:recipient,to_all_user:false,msg:{msgtype:'file',file:{media_id:upload.media_id}}},true);
+    if(!res.task_id)throw error('钉钉未返回任务号。','uncertain');
+    return {taskId:String(res.task_id)};
+  }
+  return { configured, status, send, result, sendFile, identityConfig, employee };
 }
 
 module.exports = { createDingtalkDelivery };

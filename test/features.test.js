@@ -8,7 +8,11 @@ const { DatabaseSync } = require('node:sqlite');
 const test = require('node:test');
 const { startServer } = require('../server');
 const { createMedia } = require('../backend/media');
-const { pdfBrowser } = require('../backend/pdf');
+async function material(client) {
+  const upload=await client.call('POST','/api/attachments',png(),'image/png',{'X-Filename':'record.png','X-Teacher-Id':'teacher-medicine-1'});
+  assert.equal(upload.status,201,await upload.clone().text());
+  return {notes:'现场观察和讨论',attachments:[{id:(await upload.json()).id}]};
+}
 const png = require('./support/png.cjs');
 
 function proxyRequest(url, { body, ...options }) {
@@ -56,6 +60,7 @@ async function setup(t, options = {}) {
   }
   const admin = client(), staff = client(), other = client();
   await admin.login('admin');
+  assert.equal((await admin.call('POST','/api/upload-settings',require('./support/materials'))).status,200);
   if (!options.allowedUsers || options.allowedUsers.includes('teacher1')) await staff.login('teacher1');
   if (!options.allowedUsers || options.allowedUsers.includes('teacher2')) await other.login('teacher2');
   return { admin, staff, other, client, directory };
@@ -66,41 +71,68 @@ test('目录、计划、批量排班及应用配置通过真实接口持久化�
   assert.equal((await staff.call('POST', '/api/departments', { name: '未授权科室' })).status, 403);
   const department = await (await admin.call('POST', '/api/departments', { name: '内分泌科' })).json();
   assert.ok(department.id);
-  const teacher = await (await admin.call('POST', '/api/teachers', { name: '新教师', deptId: department.id })).json();
-  assert.equal(teacher.deptId, department.id);
+  assert.equal((await admin.call('POST','/api/teachers',{name:'新教师',deptId:department.id})).status,410);
   const activity = await (await admin.call('POST', '/api/activity-types', { name: '专项训练' })).json();
-  const plan = { deptId: 'medicine', activityTypeId: activity.id, from: '2026-11-01', to: '2026-11-30', target: 3 };
-  assert.equal((await admin.call('POST', '/api/activity-plans', plan)).status, 200);
-  assert.equal((await admin.call('POST', '/api/activity-plans', { ...plan, from: '2026-11-30' })).status, 409);
-  const batch = { type: 'teaching', deptIds: ['medicine', 'surgery'], weekdays: [1, 4], startDate: '2026-11-18' };
-  const first = await (await admin.call('POST', '/api/rules/batch', batch)).json();
-  assert.equal(first.rules.length + first.skipped.length, 4);
-  const repeat = await (await admin.call('POST', '/api/rules/batch', batch)).json();
-  assert.equal(repeat.rules.length, 0); assert.equal(repeat.skipped.length, 4);
-  const before = await (await admin.call('GET', '/api/state')).json();
-  assert.equal((await admin.call('POST', '/api/rules/batch', { ...batch, deptIds: [department.id, 'missing'] })).status, 400);
-  const after = await (await admin.call('GET', '/api/state')).json();
-  assert.equal(after.rules.length, before.rules.length, '批量失败必须整体回滚');
-  assert.equal(after.activityPlans.length, 1);
+  const plan={type:'other',deptId:department.id,activityTypeId:activity.id,dates:['2026-11-19'],repeat:'once'};
+  assert.equal((await admin.call('POST','/api/activity-plans',plan)).status,410);
+  assert.equal((await admin.call('POST','/api/calendar-rules',plan)).status,400);
+  const batch={...plan,type:'teaching',dates:['2026-11-19','2026-11-20']};
+  assert.equal((await admin.call('POST','/api/calendar-rules',batch)).status,200);
+  const before=await (await admin.call('GET','/api/state')).json();
+  assert.equal((await admin.call('POST','/api/calendar-rules',{...batch,dates:['2026-11-18','2026-11-19']})).status,409);
+  const after=await (await admin.call('GET','/api/state')).json();
+  assert.deepEqual(after.rules,before.rules,'同一组日期只要有冲突就整体回滚');
+  assert.deepEqual(after.activityPlans,[]);
   assert.equal((await admin.call('POST', '/api/applications', { id: 'other', enabled: false })).status, 200);
   const forbidden = await staff.call('POST', '/api/records', { type: 'other', date: '2026-11-18', teacherId: 'teacher-medicine-1', topic: '应被拒绝', activityTypeId: activity.id, participants: '张三' });
   assert.equal(forbidden.status, 403);
   const scoped = await (await staff.call('GET', '/api/state')).json();
   assert.ok(scoped.records.every(record => record.type !== 'other'));
-  const staffUser = after.users.find(user => user.id === 'teacher1');
-  assert.equal((await admin.call('POST', '/api/users', { ...staffUser, applicationIds: ['teaching'] })).status, 200);
-  assert.equal((await (await staff.call('GET', '/api/session')).json()).user, null, '修改个人应用权限后旧会话应失效');
-  await staff.login('teacher1');
-  assert.equal((await staff.call('POST', '/api/records', { type: 'non-teaching', date: '2026-11-18', teacherId: 'teacher-medicine-1', topic: '无权使用此应用' })).status, 403);
-  const namedUser = { username: 'constructor', name: '边界账号', deptId: 'medicine', role: 'staff', password: 'edge-account-2026', applicationIds: [] };
-  assert.equal((await admin.call('POST', '/api/users', namedUser)).status, 200, '合法用户名不得命中对象继承属性');
-  assert.equal((await staff.call('POST', '/api/session', { username: namedUser.username, password: namedUser.password })).status, 200);
-  const noApps = await staff.call('GET', '/api/state');
-  assert.equal(noApps.status, 200); assert.deepEqual((await noApps.json()).records, []);
-  assert.equal((await staff.call('POST', '/api/uploads', {})).status, 403, '无应用权限不得上传材料');
-  const inactive = await (await admin.call('POST', '/api/users', { username: 'inactive-user', name: '停用测试', deptId: department.id, role: 'staff', password: 'inactive-test-2026', active: false })).json();
-  assert.equal((await admin.call('POST', '/api/departments', { id: department.id, active: false })).status, 200);
-  assert.equal((await admin.call('POST', '/api/users', { ...inactive, active: true })).status, 400, '停用科室不能重新启用人员');
+  assert.equal((await admin.call('POST','/api/users',{username:'new-user'})).status,410);
+  assert.equal((await staff.call('POST','/api/member-settings',{id:'teacher1',role:'admin'})).status,403);
+  assert.equal((await admin.call('POST','/api/member-settings',{id:'teacher1',title:'副主任医师'})).status,200);
+  const members=await (await admin.call('GET','/api/state')).json();
+  assert.equal(members.memberTitles.teacher1,'副主任医师');
+});
+
+test('相册权限和水印通过独立请求保存，科室账号不能修改', async t => {
+  const {admin,staff}=await setup(t);
+  const save=(body,client=admin)=>client.call('POST','/api/upload-settings',body);
+  const fields=['date','topic'];
+  assert.equal((await save({allowAlbum:false},staff)).status,403);
+  assert.equal((await save({watermarkFields:fields},staff)).status,403);
+  const read=async response=>{
+    assert.equal(response.status,200,await response.clone().text());
+    return response.json();
+  };
+  const before=await read(await admin.call('GET','/api/state'));
+  assert.deepEqual(await read(await save({allowAlbum:false})),{allowAlbum:false,watermarkFields:before.watermarkFields});
+  assert.deepEqual(await read(await save({watermarkFields:fields})),{allowAlbum:false,watermarkFields:fields});
+  for (const bad of [{},{allowAlbum:'true'},{watermarkFields:null},{watermarkFields:[]},{watermarkFields:['unknown']}])
+    assert.equal((await save(bad)).status,400);
+  assert.deepEqual(await read(await save({allowAlbum:true})),{allowAlbum:true,watermarkFields:fields});
+  const state=await read(await staff.call('GET','/api/state'));
+  assert.equal(state.allowAlbum,true);
+  assert.deepEqual(state.watermarkFields,fields);
+});
+
+test('重复排班要求截止日期，按月只支持固定日期，单次不需要额外截止日期',async t=>{
+  const {admin}=await setup(t);
+  const {id:deptId}=await (await admin.call('POST','/api/departments',{name:'排班测试科室'})).json();
+  const create=fields=>admin.call('POST','/api/calendar-rules',{type:'teaching',deptId,dates:['2026-11-20'],...fields});
+  for(const repeat of ['weeks','monthDate']){
+    const missing=await create({repeat});
+    assert.equal(missing.status,400);
+    assert.equal((await missing.json()).code,'END_DATE_REQUIRED');
+    const tooEarly=await create({repeat,endDate:'2026-11-19'});
+    assert.equal(tooEarly.status,400);
+  }
+  assert.equal((await create({repeat:'monthly',endDate:'2026-12-31'})).status,400);
+  assert.equal((await create({repeat:'monthDate',endDate:'2027-01-20'})).status,200);
+  assert.equal((await create({repeat:'once',dates:['2026-11-23']})).status,200);
+  const state=await (await admin.call('GET','/api/state?from=2026-11-18&to=2027-02-28')).json();
+  assert.deepEqual(state.tasks.filter(task=>task.deptId===deptId).map(task=>task.date),
+    ['2026-11-20','2026-11-23','2026-12-20','2027-01-20']);
 });
 
 test('分片图片经服务端水印保存，导出与应用关闭后的附件权限一致', async t => {
@@ -117,15 +149,12 @@ test('分片图片经服务端水印保存，导出与应用关闭后的附件�
   const { attachment } = await completed.json();
   const retry = await (await staff.call('POST', '/api/uploads/' + ticket.id + '/complete', {})).json();
   assert.equal(retry.attachment.id, attachment.id);
-  const recordResponse = await staff.call('POST', '/api/records', { type: 'non-teaching', date: '2026-11-18', teacherId: 'teacher-medicine-1', topic: '非排班记录', attachments: [{ id: attachment.id }] });
+  const recordResponse = await staff.call('POST', '/api/records', { type: 'non-teaching', date: '2026-11-18', teacherId: 'teacher-medicine-1', topic: '非排班记录', notes:'观察与反馈', attachments: [{ id: attachment.id }] });
   assert.equal(recordResponse.status, 200, await recordResponse.clone().text());
   const record = await recordResponse.json();
-  const print = await staff.call('GET', '/api/records/' + record.id + '/export');
-  assert.equal(print.status, 200); assert.match(await print.text(), /非排班记录/);
-  const archive = await staff.call('GET', '/api/records/' + record.id + '/archive');
-  assert.equal(archive.status, 200); assert.equal(Buffer.from(await archive.arrayBuffer()).subarray(0, 2).toString(), 'PK');
-  assert.equal((await other.call('GET', '/api/records/' + record.id + '/archive')).status, 404);
-  assert.equal((await other.call('GET', '/api/records/' + record.id + '/export')).status, 404);
+  for(const route of ['export','archive','export.pdf']){
+    for(const client of [staff,other]) assert.equal((await client.call('GET','/api/records/'+record.id+'/'+route)).status,410);
+  }
   const xlsx = await staff.call('GET', '/api/exports/records.xlsx?type=non-teaching&from=2026-11-01&to=2026-11-30');
   assert.equal(xlsx.status, 200); assert.equal(Buffer.from(await xlsx.arrayBuffer()).subarray(0, 2).toString(), 'PK');
   assert.equal((await admin.call('POST', '/api/applications', { id: 'non-teaching', enabled: false })).status, 200);
@@ -188,7 +217,7 @@ test('管理员备份恢复真实接口使记录回到备份时点并撤销旧�
   const created = await admin.call('POST', '/api/backups', {});
   assert.equal(created.status, 201, await created.clone().text());
   const backup = await created.json();
-  const saved = await staff.call('POST', '/api/records', { type: 'non-teaching', date: '2026-11-18', teacherId: 'teacher-medicine-1', topic: '备份之后的记录' });
+  const saved = await staff.call('POST', '/api/records', { type: 'non-teaching', date: '2026-11-18', teacherId: 'teacher-medicine-1', topic: '备份之后的记录',...await material(staff) });
   const record = await saved.json(); assert.equal(saved.status, 200);
   assert.equal((await admin.call('POST', '/api/backups/' + backup.id + '/restore', { confirmation: '错误确认' })).status, 400);
   const restored = await admin.call('POST', '/api/backups/' + backup.id + '/restore', { confirmation: '恢复备份' });
@@ -201,7 +230,7 @@ test('管理员备份恢复真实接口使记录回到备份时点并撤销旧�
   assert.equal((await admin.call('GET', '/api/backups/' + backup.id + '/download')).status, 200);
 });
 
-test('未写纪要也能下载内嵌照片的 PDF，其他科室无法导出', { skip: !pdfBrowser() }, async t => {
+test('已提交记录保留图片，PDF 导出关闭，原科室仍可查阅附件', async t => {
   const { staff, other } = await setup(t);
   const bytes = png();
   const upload = await staff.call('POST', '/api/attachments', bytes, 'image/png', {
@@ -210,29 +239,23 @@ test('未写纪要也能下载内嵌照片的 PDF，其他科室无法导出', {
   assert.equal(upload.status, 201, await upload.clone().text());
   const { id: attachmentId } = await upload.json();
   const submitted = await staff.call('POST', '/api/records', {
-    type: 'non-teaching', date: '2026-11-18', teacherId: 'teacher-medicine-1', topic: 'PDF 归档验收',
+    type: 'non-teaching', date: '2026-11-18', teacherId: 'teacher-medicine-1', topic: 'PDF 归档验收', notes:'查房总结',
     attachments: [{ id: attachmentId }]
   });
   assert.equal(submitted.status, 200, await submitted.clone().text());
   const record = await submitted.json();
   assert.equal(record.memo, null);
   const url = '/api/records/' + record.id + '/export.pdf';
-  assert.equal((await other.call('GET', url)).status, 404);
-  const response = await staff.call('GET', url);
-  assert.equal(response.status, 200, await response.clone().text());
-  assert.equal(response.headers.get('content-type'), 'application/pdf');
-  assert.match(response.headers.get('content-disposition'), /^attachment;.*\.pdf"/);
-  const file = Buffer.from(await response.arrayBuffer()).toString('latin1');
-  assert.match(file, /^%PDF-/);
-  assert.match(file, /\/Subtype\s*\/Image/);
-  assert.match(file, /%%EOF\s*$/);
+  for(const client of [staff,other]) assert.equal((await client.call('GET',url)).status,410);
+  assert.equal((await staff.call('GET','/api/attachments/'+attachmentId)).status,200);
+  assert.equal((await other.call('GET','/api/attachments/'+attachmentId)).status,404);
 });
 
 test('异机导入下载的备份，校验后独立确认恢复', async t => {
   const source = await setup(t);
   const target = await setup(t);
   const original = await source.staff.call('POST', '/api/records', {
-    type: 'non-teaching', date: '2026-11-18', teacherId: 'teacher-medicine-1', topic: '异机恢复需要保留这条记录'
+    type: 'non-teaching', date: '2026-11-18', teacherId: 'teacher-medicine-1', topic: '异机恢复需要保留这条记录',...await material(source.staff)
   });
   assert.equal(original.status, 200);
   const record = await original.json();
@@ -276,15 +299,54 @@ test('备份恢复检查目标网络入口配置，拒绝带默认口令或无�
   const weak = await transfer(source.admin);
   assert.equal(weak.status, 409);
   assert.match((await weak.json()).error, /演示默认密码/);
-  const alternate = { username: 'backup-admin', role: 'admin', deptId: 'medicine', name: '源机教务', password: 'source-admin-unique' };
-  assert.equal((await source.admin.call('POST', '/api/users', alternate)).status, 200);
+  assert.equal((await source.admin.call('POST','/api/member-settings',{id:'teacher2',role:'admin'})).status,200);
   const replacement = source.client();
-  await replacement.login(alternate.username, alternate.password);
-  assert.equal((await replacement.call('POST', '/api/users', { id: 'admin', role: 'staff', deptId: 'medicine', name: '原教务' })).status, 200);
+  await replacement.login('teacher2');
+  assert.equal((await replacement.call('POST','/api/member-settings',{id:'admin',role:'staff'})).status,200);
   const unavailable = await transfer(replacement);
   assert.equal(unavailable.status, 409);
   assert.match((await unavailable.json()).error, /访问名单没有可用的教务管理员/);
   assert.equal((await target.admin.call('GET', '/api/state')).status, 200);
   assert.equal((await (await target.admin.call('GET', '/api/session')).json()).user.role, 'admin');
   assert.equal((await (await target.staff.call('GET', '/api/session')).json()).user.id, 'teacher1');
+});
+
+test('水印日期按北京时间取实际提交日，不取原排班日，保留字段勾选设置',()=>{
+  const { recordWatermark }=require('../backend/watermarks');
+  const state={};
+  const job={by:'测试上报人',department:'测试科室'};
+  const record={plannedDate:'2026-11-30',date:'2026-11-30',submittedAt:'2026-11-30T16:00:00.000Z',watermarkFields:['date']};
+  assert.equal(recordWatermark(state,record,job),'提交日期 2026-12-01');
+  assert.equal(recordWatermark(state,{...record,submittedAt:'2026-11-30T15:59:59.999Z'},job),'提交日期 2026-11-30');
+  assert.equal(recordWatermark(state,{...record,watermarkFields:[]},job),'');
+});
+
+test('延后水印的原件可暂存，提交后自动处理，教师筛选只计一次',async t=>{
+  const {staff,admin}=await setup(t);
+  const bytes=png();
+  const meta={deferWatermark:true,name:'现场.png',type:'image/png',size:bytes.length,sha256:createHash('sha256').update(bytes).digest('hex')};
+  const ticket=await(await staff.call('POST','/api/uploads',meta)).json();
+  const path='/api/uploads/'+ticket.id;
+  assert.equal((await staff.call('PUT',path+'/parts/0',bytes,'application/octet-stream')).status,200);
+  const {attachment}=await(await staff.call('POST',path+'/complete',{})).json();
+  assert.ok(attachment?.id);
+  const fields={type:'non-teaching',deptId:'medicine',date:'2026-11-18',topic:'草稿图片',attachments:[attachment]};
+  const draft=await(await staff.call('POST','/api/drafts',fields)).json();
+  assert.ok(draft.id);
+  assert.equal((await(await admin.call('GET','/api/state')).json()).drafts.length,0);
+  const result=await staff.call('POST','/api/records',{...fields,draftId:draft.id,draftVersion:1,teacherId:'teacher-medicine-1',notes:'教学反馈'});
+  assert.equal(result.status,200,await result.clone().text());
+  const record=await result.json();
+  const details=await(await staff.call('GET','/api/records?teacherId=teacher-medicine-1')).json();
+  assert.equal(details.total,1);
+  let ref;
+  for(let i=0;i<100;i++){
+    ref=(await(await staff.call('GET','/api/records/'+record.id)).json()).attachments[0];
+    if(ref.watermarkStatus!=='pending')break;
+    await new Promise(resolve=>setTimeout(resolve,100));
+  }
+  assert.ok(!ref.watermarkStatus, JSON.stringify(ref));
+  const stamped=await staff.call('GET','/api/attachments/'+ref.id);
+  assert.equal(stamped.status,200);
+  assert.notDeepEqual(Buffer.from(await stamped.arrayBuffer()),bytes);
 });
